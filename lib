@@ -6109,6 +6109,12 @@ function Window:_clampToScreen(animate: boolean?)
     if self._maximized then
         return
     end
+
+    local main = self.Main
+    if not main or not self.ScreenGui then
+        return
+    end
+
     local view = self.ScreenGui.AbsoluteSize
     if view.X < 200 or view.Y < 200 then
         return
