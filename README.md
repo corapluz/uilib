@@ -1,6 +1,6 @@
 # Nexo UI
 
-A clean UI library for Roblox scripts. It has tabs, categories, the usual components, notifications, dialogs, themes and a config system.
+A smooth, modern UI library for Roblox executors. It comes with tabs, categories, every control you'd expect, a config system, themes, search, notifications and a ready-made settings page.
 
 ## Contents
 
@@ -9,798 +9,566 @@ A clean UI library for Roblox scripts. It has tabs, categories, the usual compon
 - [Tabs](#tabs)
 - [Categories](#categories)
 - [Components](#components)
-  - [Button](#button)
-  - [Toggle](#toggle)
-  - [Slider](#slider)
-  - [Input](#input)
-  - [Keybind](#keybind)
-  - [Dropdown](#dropdown)
-  - [Color Picker](#color-picker)
-  - [Paragraph](#paragraph)
-  - [Separator](#separator)
 - [Notifications](#notifications)
 - [Dialogs](#dialogs)
+- [Tooltips](#tooltips)
 - [Icons](#icons)
 - [Themes](#themes)
-- [Flags and configs](#flags-and-configs)
-- [Settings tab](#settings-tab)
-- [Shortcuts and tips](#shortcuts-and-tips)
-- [Full example](#full-example)
+- [Background effects](#background-effects)
+- [Configs](#configs)
+- [Tab bar](#tab-bar)
+- [Other window methods](#other-window-methods)
+- [Built-in settings tab](#built-in-settings-tab)
+- [What users get for free](#what-users-get-for-free)
+- [Files](#files)
+
+---
 
 ## Getting started
 
 ```lua
-local URL = "https://raw.githubusercontent.com/corapluz/uilib/refs/heads/main/lib"
-local Nexo = loadstring(game:HttpGet(URL))()
-
-local window = Nexo.CreateWindow({ Title = "My Script" })
-local tab = window:AddTab({ Title = "Main", Icon = "home" })
-local category = tab:AddCategory({ Title = "Player", Icon = "user" })
-
-category:AddButton({
-    Title = "Say hi",
-    Callback = function()
-        print("hi!")
-    end,
-})
+local Library = loadstring(game:HttpGet("https://raw.githubusercontent.com/corapluz/uilib/refs/heads/main/lib.lua"))()
 ```
 
-The structure is always **Window → Tab → Category → Components**.
-
-## Window
+Everything follows one simple chain: **Window → Tab → Category → Components**.
 
 ```lua
-local window = Nexo.CreateWindow({
-    Title = "Example Title",
-    Icon = "layers",
-    Size = UDim2.fromOffset(720, 520),
-    NavPosition = "Top",
-    SaveLayout = true,
-    ShowOpenButton = false,
-    Theme = {
-        Accent = Color3.fromRGB(94, 129, 244),
-    },
-})
-```
+local Window = Library.CreateWindow({ Title = "My Hub", Icon = "rocket" })
 
-| Option | Type | Default | What it does |
-|---|---|---|---|
-| `Title` | string | `"Nexo"` | Text in the top bar. Also used as the folder name for saved configs. |
-| `Icon` | string / number | none | Logo next to the title. See [Icons](#icons). |
-| `Size` | UDim2 | `760x520`-ish (`720, 520`) | Window size in offset pixels. |
-| `NavPosition` | string | `"Top"` | Where the tab bar sits: `"Top"`, `"Bottom"`, `"Left"` or `"Right"`. |
-| `SaveLayout` | boolean | `true` | Remembers window position, size and tab bar side between runs. |
-| `ShowOpenButton` | boolean | auto | Shows a floating button to reopen the window after hiding it. On by default on touch-only devices. |
-| `Theme` | table | default theme | Override any theme color. See [Themes](#themes). |
+local Main = Window:AddTab({ Title = "Main", Icon = "home" })
+local Farming = Main:AddCategory({ Title = "Farming", Icon = "wheat" })
 
-### Window methods
-
-```lua
-window:SetTitle("New title")
-window:SetIcon("star")
-
-window:Show()
-window:Hide()
-window:ToggleVisibility()
-window:UnloadGui()                 -- removes everything
-
-window:SelectTab(tab)              -- switch to a tab from code
-window:FocusSearch()               -- focus the search box
-
-window:SetNavPosition("Left")      -- "Top" | "Bottom" | "Left" | "Right"
-print(window:GetNavPosition())     -- "Left"
-window:SetNavCollapsed(true)       -- icon-only sidebar (Left/Right only)
-print(window:IsNavCollapsed())     -- true
-
-window:SetKeybindListVisible(true) -- small on-screen list of all keybinds
-window:AttachTooltip(someGuiObject, "Tooltip text")
-```
-
-## Tabs
-
-```lua
-local mainTab = window:AddTab({ Title = "Main", Icon = "home" })
-
-mainTab:SetTitle("Home")
-mainTab:SetIcon("house")
-```
-
-The first tab you add is selected automatically.
-
-## Categories
-
-A category is a collapsible box inside a tab. Each tab has two columns.
-
-```lua
-local playerCat = mainTab:AddCategory({
-    Title = "Player",
-    Icon = "user",
-    Side = "Left",      -- "Left" or "Right"
-    Collapsed = false,  -- start collapsed
-    Locked = false,     -- start locked (greyed out, not clickable)
-})
-
-playerCat:SetTitle("Local Player")
-playerCat:SetIcon("user-round")
-playerCat:SetVisible(false)
-playerCat:SetCollapsed(true)
-playerCat:SetLocked(true)
-playerCat:Destroy()
-```
-
-## Components
-
-Every component is added to a category and returns an object you can keep and use later.
-
-Methods shared by almost all components:
-
-```lua
-component:SetTitle("New title")
-component:SetDescription("New description")
-component:SetVisible(false)
-component:Destroy()
-```
-
-Components that hold a value also have `:Get()` and `:Set(value, silent)`. Pass `true` as the second argument to change the value **without** firing the callback.
-
-Most components also accept `Tooltip = "text"`, shown when hovering.
-
-### Button
-
-```lua
-local button = playerCat:AddButton({
-    Title = "Reset Character",
-    Description = "Kills your character",
-    Icon = "skull",
-    Tooltip = "Careful with this one",
-    Confirm = true, -- needs a second click to run
-    Callback = function()
-        print("Button clicked")
-    end,
-})
-
-button:SetIcon("heart")
-```
-
-With `Confirm = true` the first click changes the title to "Click again to confirm". If you don't click again within 2.5 seconds, it cancels.
-
-### Toggle
-
-```lua
-local toggle = playerCat:AddToggle({
-    Title = "Infinite Jump",
-    Description = "Jump in the air",
-    Default = false,
-    Flag = "InfiniteJump",
-    Callback = function(value)
-        print("Infinite Jump:", value) -- true / false
-    end,
-})
-
-toggle:Set(true)        -- fires the callback
-toggle:Set(false, true) -- silent, no callback
-print(toggle:Get())     -- false
-```
-
-`Default = true` only sets the starting state. It does not fire the callback.
-
-**Groups.** Toggles with the same `Group` act like radio buttons. Turning one on turns the others off.
-
-```lua
-playerCat:AddToggle({
-    Title = "Mode A",
-    Group = "Modes",
-    Callback = function(v) print("A:", v) end,
-})
-
-playerCat:AddToggle({
-    Title = "Mode B",
-    Group = "Modes",
-    Callback = function(v) print("B:", v) end,
-})
-```
-
-### Slider
-
-```lua
-local slider = playerCat:AddSlider({
-    Title = "Walk Speed",
-    Description = "How fast you walk",
-    Min = 16,
-    Max = 200,
-    Default = 16,
-    Increment = 1,
-    Suffix = " sps",
-    Flag = "WalkSpeed",
-    Callback = function(value)
-        print("Walk Speed:", value)
-    end,
-})
-
-slider:Set(50)
-print(slider:Get()) -- 50
-```
-
-| Option | Default | Notes |
-|---|---|---|
-| `Min` / `Max` | `0` / `100` | Range. |
-| `Default` | `Min` | Starting value. Does not fire the callback. |
-| `Increment` | `1` | Step size. Use `0.1`, `0.01` etc. for decimals. |
-| `Suffix` | `""` | Text after the number, like `"%"`. |
-| `Watch` | none | A function that returns a number. See below. |
-
-You can click the number to type a value. Right-click the slider to reset it to its default.
-
-**Watch.** If something else can change the real value (the game, another script), give the slider a function that returns it. The slider follows it without firing your callback.
-
-```lua
-playerCat:AddSlider({
-    Title = "Walk Speed",
-    Min = 16,
-    Max = 200,
-    Default = 16,
-    Watch = function()
-        local char = game.Players.LocalPlayer.Character
-        local hum = char and char:FindFirstChildOfClass("Humanoid")
-        return hum and hum.WalkSpeed or 16
-    end,
-    Callback = function(value)
-        print("Set speed to", value)
-    end,
-})
-```
-
-### Input
-
-```lua
-local input = playerCat:AddInput({
-    Title = "Target Player",
-    Description = "Type a username",
-    Placeholder = "username",
-    Default = "",
-    ClearOnFocus = false,
-    Flag = "TargetPlayer",
-    Callback = function(text)
-        print("Input:", text)
-    end,
-})
-
-input:Set("Builderman")
-print(input:Get()) -- "Builderman"
-```
-
-The callback fires when the text box loses focus (Enter or clicking away).
-
-### Keybind
-
-A keybind has three modes:
-
-| Mode | Callback receives | Behavior |
-|---|---|---|
-| `"Press"` (default) | the `KeyCode` | Fires once every time the key is pressed. |
-| `"Toggle"` | `true` / `false` | Each press flips the state. |
-| `"Hold"` | `true` / `false` | `true` while held, `false` on release. |
-
-```lua
--- Press
-playerCat:AddKeybind({
-    Title = "Dash",
-    Default = Enum.KeyCode.Q,
-    Callback = function(key)
-        print("Dash pressed with", key.Name)
-    end,
-})
-
--- Toggle / Hold
-local flyBind = playerCat:AddKeybind({
-    Title = "Fly",
-    Description = "Toggle flying",
-    Default = Enum.KeyCode.F,
-    Mode = "Toggle",
-    Flag = "FlyKey",
-    Callback = function(active)
-        print("Fly active:", active)
-    end,
-    Pressed = function(key)
-        print("Key down:", key.Name)
-    end,
-    Released = function(key)
-        print("Key up:", key.Name)
-    end,
-    ChangedCallback = function(newKey)
-        print("Rebound to:", newKey.Name)
-    end,
-    ModeChanged = function(mode)
-        print("Mode is now:", mode)
-    end,
-})
-```
-
-In Toggle and Hold mode the user can click the small mode label to switch between the two. Set `ModeSwitch = false` to disable that.
-
-```lua
-flyBind:Set(Enum.KeyCode.G)  -- change the key
-print(flyBind:Get())         -- Enum.KeyCode.G
-
-flyBind:SetState(true)       -- turn it on from code (Toggle/Hold only)
-print(flyBind:GetState())    -- true
-
-flyBind:SetMode("Hold")      -- "Toggle" or "Hold"
-print(flyBind:GetMode())     -- "Hold"
-```
-
-Rebinding in the UI: click the key chip, then press a key. `Esc` cancels and `Backspace` clears the bind. Keybinds don't fire while you're typing in chat or a text box.
-
-### Dropdown
-
-```lua
--- Single select
-local dropdown = playerCat:AddDropdown({
-    Title = "Team",
-    Description = "Pick one",
-    Values = { "Red", "Blue", "Green" },
-    Default = "Red",
-    Flag = "Team",
-    Callback = function(selected)
-        print("Selected:", selected) -- "Blue"
-    end,
-})
-
--- Multi select
-local multi = playerCat:AddDropdown({
-    Title = "Targets",
-    Values = { "Players", "NPCs", "Bosses" },
-    Default = { "Players" },
-    Multi = true,
-    Callback = function(list)
-        print("Selected:", table.concat(list, ", "))
-    end,
-})
-```
-
-| Option | Default | Notes |
-|---|---|---|
-| `Values` | `{}` | List of options. |
-| `Default` | none | A string, or a table of strings for multi. Does not fire the callback. |
-| `Multi` | `false` | Allow more than one selection. |
-| `Searchable` | `true` | Shows a search box inside the list. |
-
-```lua
-dropdown:Set("Green")
-print(dropdown:Get())                    -- "Green"
-
-multi:Set({ "NPCs", "Bosses" })
-print(#multi:Get())                      -- 2
-
-dropdown:SetValues({ "Yellow", "Pink" }) -- replace the options
-```
-
-`Get()` returns a string (or `nil`) for single select and a table for multi select.
-
-### Color Picker
-
-```lua
-local picker = playerCat:AddColorPicker({
-    Title = "ESP Color",
-    Description = "Color of the boxes",
-    Default = Color3.fromRGB(255, 80, 80),
-    Flag = "ESPColor",
-    Callback = function(color)
-        print("Color:", color)
-    end,
-})
-
-picker:Set(Color3.fromRGB(0, 255, 0))
-print(picker:Get())
-```
-
-It has a palette, a hue bar, preset colors and a hex box. Right-click the row to reset it to the default.
-
-### Paragraph
-
-Plain text block. Rich text is supported.
-
-```lua
-local info = playerCat:AddParagraph({
-    Title = "Welcome",
-    Content = "This text wraps automatically. <b>Bold</b> works too.",
-})
-
-info:SetTitle("Status")
-info:SetContent("Everything is running.")
-```
-
-### Separator
-
-A small label with a line, for splitting a category into parts.
-
-```lua
-local sep = playerCat:AddSeparator({ Text = "Movement" })
-sep:SetText("Combat")
-```
-
-## Notifications
-
-```lua
-window:Notify({
-    Title = "Loaded",
-    Content = "Script is ready to use.",
-    Type = "Success",   -- "Info" | "Success" | "Warning" | "Error"
-    Duration = 5,       -- seconds; 0 keeps it until closed
-})
-```
-
-| Option | Default | Notes |
-|---|---|---|
-| `Title` | `"Notification"` | |
-| `Content` | none | Body text. |
-| `Type` | `"Info"` | Sets the color and icon. |
-| `Icon` | by type | Custom icon. |
-| `Duration` | `5` | `0` or less means it stays until dismissed. |
-| `Callback` | none | Runs when the notification itself is clicked. |
-| `Actions` | none | Buttons under the text. |
-
-With buttons:
-
-```lua
-local notif = window:Notify({
-    Title = "Update available",
-    Content = "A new version is out.",
-    Type = "Warning",
-    Duration = 0,
-    Actions = {
-        {
-            Title = "Update",
-            Primary = true,
-            Callback = function()
-                print("Updating...")
-            end,
-        },
-        {
-            Title = "Later",
-            Callback = function()
-                print("Skipped")
-            end,
-        },
-    },
-})
-
-notif:SetTitle("Still there?")
-notif:SetContent("New text")
-notif:Close()
-```
-
-Hovering a notification pauses its timer. At most 5 are shown at once; the oldest one gets removed.
-
-## Dialogs
-
-A popup in the middle of the window that the user has to answer.
-
-```lua
-local dialog = window:Dialog({
-    Title = "Are you sure?",
-    Content = "This will reset all your settings.",
-    Buttons = {
-        {
-            Title = "Cancel",
-            Callback = function()
-                print("Cancelled")
-            end,
-        },
-        {
-            Title = "Reset",
-            Primary = true,
-            Color = Color3.fromRGB(235, 87, 87), -- optional, primary buttons only
-            Callback = function()
-                print("Confirmed")
-            end,
-        },
-    },
-})
-
-dialog.Close() -- close it from code
-```
-
-Clicking outside the dialog closes it. If you leave `Buttons` out, you get a single "OK" button.
-
-## Icons
-
-Anywhere an `Icon` is accepted you can pass:
-
-```lua
-Icon = "home"                    -- a Lucide icon name (https://lucide.dev/icons)
-Icon = 10734950309               -- a Roblox asset id
-Icon = "rbxassetid://10734950309"
-```
-
-If a name can't be found, the icon is just left empty.
-
-## Themes
-
-### Presets
-
-```lua
-window:SetThemePreset("Midnight")
-```
-
-Available presets: `Default`, `Dark`, `Light`, `Midnight`, `Amoled`, `Teal`.
-
-### Changing colors
-
-```lua
-window:SetAccent(Color3.fromRGB(255, 120, 80))
-window:SetThemeColor("WindowBackground", Color3.fromRGB(15, 15, 18))
-```
-
-You can also pass colors when creating the window:
-
-```lua
-Nexo.CreateWindow({
-    Title = "My Script",
-    Theme = {
-        Accent = Color3.fromRGB(255, 120, 80),
-        WindowBackground = Color3.fromRGB(15, 15, 18),
-    },
-})
-```
-
-### Theme keys
-
-| Key | Used for |
-|---|---|
-| `Accent` | Highlights, active toggles, slider fill, icons |
-| `WindowBackground` | Main window |
-| `CategoryBackground` | Category boxes |
-| `GradientTop` | Notification and dialog background |
-| `GradientBottom` | Tooltips, keybind list, reopen button |
-| `Stroke` / `MainStroke` | Outlines and dividers |
-| `TitleText` | Window and category titles |
-| `PrimaryText` | Component titles |
-| `SecondaryText` | Descriptions, values |
-| `NavText` | Tab names |
-| `IconColor` | Neutral icons |
-| `ToggleKnob` / `ToggleKnobActive` | Toggle knob off / on |
-| `SliderEmpty` | Empty part of the slider track |
-| `HolderColor` / `HolderTransparency` | Component row background |
-| `HoverColor` / `HoverTransparency` | Hover highlight |
-
-### Sharing themes
-
-```lua
-local json = window:ExportTheme()
-print(json)
-
-window:ImportTheme(json)
-```
-
-## Flags and configs
-
-Give a component a `Flag` and its value becomes part of the config. Flags must be unique.
-
-```lua
-playerCat:AddToggle({
+Farming:AddToggle({
     Title = "Auto Farm",
-    Flag = "AutoFarm",
-    Callback = function(v)
-        print("Auto Farm:", v)
-    end,
-})
-```
-
-Toggles, sliders, inputs, keybinds (the key), dropdowns and color pickers can all be saved.
-
-```lua
-window:SaveConfig("legit")
-window:LoadConfig("legit")
-window:DeleteConfig("legit")
-
-for _, name in ipairs(window:GetConfigs()) do
-    print("Found config:", name)
-end
-
-window:ResetConfig()               -- everything back to defaults
-```
-
-Loading a config fires each component's callback with the loaded value, so your features turn on by themselves.
-
-### Autoload and autosave
-
-```lua
-window:SetAutoload("legit")        -- load this one on startup
-print(window:GetAutoload())        -- "legit"
-window:SetAutoload(nil)            -- clear it
-
-window:SetAutoSave(true)           -- keep the active config updated automatically
-```
-
-Autoload doesn't run by itself. Call this **once, at the very end of your script**, after all components exist:
-
-```lua
-window:LoadAutoloadConfig()
-```
-
-Autosave writes to the "active" config, which is the last one you saved or loaded.
-
-### Import / export as text
-
-```lua
-local json = window:ExportConfig("legit")
-print(json)
-
-window:ImportConfig(json)
-```
-
-### Where files go
-
-Configs are stored in `NexoUI/<window title>/<name>.json` in your executor's workspace folder. If the executor has no file functions, configs are kept in memory for the current session only.
-
-## Settings tab
-
-The gear button in the top bar opens a built-in settings page. It already has:
-
-- **Interface**: accent color, theme preset, tab bar position, window opacity
-- **Behavior**: UI toggle key, keybind list, reset layout, unload
-- **Configs**: save, load, delete, autoload, autosave, JSON import/export
-- **Custom Theme**: individual colors, theme import/export
-
-You can add your own categories to it:
-
-```lua
-local settings = window:GetSettingsTab()
-local extra = settings:AddCategory({ Title = "Extra", Icon = "wrench", Side = "Left" })
-
-extra:AddButton({
-    Title = "Join Discord",
-    Callback = function()
-        print("discord.gg/yourserver")
-    end,
-})
-```
-
-## Shortcuts and tips
-
-| Action | How |
-|---|---|
-| Show / hide the window | `RightShift` (can be changed in settings) |
-| Search | `Ctrl + F` |
-| Next / previous tab | `Ctrl + Tab` / `Ctrl + Shift + Tab` |
-| Minimize | Double-click the top bar, or the minus button |
-| Resize | Drag the bottom-right corner |
-| Move the tab bar | Drag it toward any edge of the window |
-| Collapse a category | Click its header |
-| Collapse / expand all categories | Right-click a category header |
-| Lock a category | Click the lock icon in its header |
-| Reset a slider or color picker | Right-click it |
-| Type a slider value | Click the number |
-
-## Full example
-
-```lua
-local URL = "https://raw.githubusercontent.com/corapluz/uilib/refs/heads/main/lib"
-local Nexo = loadstring(game:HttpGet(URL))()
-
-local Players = game:GetService("Players")
-local player = Players.LocalPlayer
-
-local function humanoid()
-    local char = player.Character
-    return char and char:FindFirstChildOfClass("Humanoid")
-end
-
-local window = Nexo.CreateWindow({
-    Title = "Example Hub",
-    Icon = "layers",
-    Size = UDim2.fromOffset(760, 540),
-    NavPosition = "Top",
-})
-
--- Main tab
-local mainTab = window:AddTab({ Title = "Main", Icon = "home" })
-local playerCat = mainTab:AddCategory({ Title = "Player", Icon = "user", Side = "Left" })
-local miscCat = mainTab:AddCategory({ Title = "Misc", Icon = "box", Side = "Right" })
-
-playerCat:AddParagraph({
-    Title = "Welcome",
-    Content = "Right-click a slider or color picker to reset it.",
-})
-
-playerCat:AddSlider({
-    Title = "Walk Speed",
-    Min = 16,
-    Max = 200,
-    Default = 16,
-    Flag = "WalkSpeed",
-    Watch = function()
-        local hum = humanoid()
-        return hum and hum.WalkSpeed or 16
-    end,
-    Callback = function(value)
-        local hum = humanoid()
-        if hum then
-            hum.WalkSpeed = value
-        end
-        print("Walk Speed:", value)
-    end,
-})
-
-playerCat:AddToggle({
-    Title = "Auto Farm",
-    Description = "Example toggle",
     Flag = "AutoFarm",
     Callback = function(value)
         print("Auto Farm:", value)
     end,
 })
 
-playerCat:AddKeybind({
-    Title = "Sprint",
-    Default = Enum.KeyCode.LeftShift,
-    Mode = "Hold",
-    Flag = "SprintKey",
-    Callback = function(active)
-        print("Sprinting:", active)
-    end,
-})
-
-miscCat:AddDropdown({
-    Title = "Team",
-    Values = { "Red", "Blue", "Green" },
-    Default = "Red",
-    Flag = "Team",
-    Callback = function(selected)
-        print("Team:", selected)
-    end,
-})
-
-miscCat:AddColorPicker({
-    Title = "ESP Color",
-    Default = Color3.fromRGB(255, 80, 80),
-    Flag = "ESPColor",
-    Callback = function(color)
-        print("ESP Color:", color)
-    end,
-})
-
-miscCat:AddInput({
-    Title = "Target",
-    Placeholder = "username",
-    Flag = "Target",
-    Callback = function(text)
-        print("Target:", text)
-    end,
-})
-
-miscCat:AddSeparator({ Text = "Actions" })
-
-miscCat:AddButton({
-    Title = "Rejoin",
-    Icon = "refresh-cw",
-    Confirm = true,
-    Callback = function()
-        window:Dialog({
-            Title = "Rejoin server?",
-            Content = "You will be disconnected for a moment.",
-            Buttons = {
-                { Title = "Cancel" },
-                {
-                    Title = "Rejoin",
-                    Primary = true,
-                    Callback = function()
-                        print("Rejoining...")
-                    end,
-                },
-            },
-        })
-    end,
-})
-
-window:Notify({
-    Title = "Example Hub",
-    Content = "Loaded successfully.",
-    Type = "Success",
-    Duration = 4,
-})
-
--- always last
-window:LoadAutoloadConfig()
+Window:LoadAutoloadConfig() -- put this at the very end of your script
 ```
+
+> `CreateWindow` is called with a **dot**, not a colon.
+
+---
+
+## Window
+
+```lua
+local Window = Library.CreateWindow({
+    Title = "My Hub",                    -- also used as the save folder name
+    Icon = "rocket",                     -- optional, see Icons
+    Size = UDim2.fromOffset(720, 520),   -- optional, this is the default
+    NavPosition = "Top",                 -- "Top", "Bottom", "Left" or "Right"
+    Theme = { Accent = Color3.fromRGB(255, 120, 80) }, -- optional overrides, see Themes
+    SaveLayout = true,                   -- remember position, size and tab bar
+    ShowOpenButton = false,              -- floating button to reopen (on by default on mobile)
+    Intro = true,                        -- set false to skip the intro animation
+    IntroSpeed = 1,                      -- 0.6 (slow) to 1.6 (fast)
+})
+```
+
+With `SaveLayout` on, the saved size, position and tab bar side take priority over `Size` and `NavPosition` on later runs.
+
+---
+
+## Tabs
+
+```lua
+local Tab = Window:AddTab({ Title = "Main", Icon = "home" })
+```
+
+| Method | What it does |
+|---|---|
+| `Tab:SetTitle(text)` | Renames the tab |
+| `Tab:SetIcon(icon)` | Changes the icon |
+| `Window:SelectTab(Tab)` | Switches to it |
+
+The first tab you add is selected automatically.
+
+---
+
+## Categories
+
+Categories are the boxes inside a tab. Each tab has a left and a right column.
+
+```lua
+local Category = Tab:AddCategory({
+    Title = "Combat",
+    Icon = "swords",        -- optional
+    Side = "Left",          -- or "Right"
+    Collapsed = false,      -- start folded
+    Detachable = true,      -- set false to hide the pop-out button
+})
+```
+
+| Method | What it does |
+|---|---|
+| `Category:SetTitle(text)` | Renames it |
+| `Category:SetIcon(icon)` | Changes the icon |
+| `Category:SetVisible(bool)` | Shows / hides it |
+| `Category:SetCollapsed(bool)` | Folds / unfolds it |
+| `Category:Detach()` | Pops it out as a floating panel |
+| `Category:Dock()` | Puts it back into the window |
+| `Category:IsDetached()` | `true` if it is floating |
+| `Category:Destroy()` | Removes it |
+
+---
+
+## Components
+
+A few things are shared by almost every component:
+
+- **`Flag`**: a unique name. Give a component a flag and its value gets saved in configs.
+- **`Tooltip`**: text shown on hover.
+- **`:SetTitle(text)`**, **`:SetDescription(text)`**, **`:SetVisible(bool)`**, **`:Destroy()`**
+- **`:Set(value, true)`**: passing `true` as the second argument changes the value without firing the callback.
+- Titles and descriptions support RichText.
+
+### Button
+
+```lua
+local Button = Category:AddButton({
+    Title = "Teleport",
+    Description = "Goes to spawn",
+    Icon = "map-pin",
+    Confirm = false,   -- true = must be clicked twice
+    Tooltip = "Hover text",
+    Callback = function() end,
+})
+```
+
+Extra method: `Button:SetIcon(icon)`
+
+### Toggle
+
+```lua
+local Toggle = Category:AddToggle({
+    Title = "Auto Farm",
+    Description = "Farms for you",
+    Default = false,
+    Group = "FarmMode",   -- optional: only one toggle in the same group can be on
+    Flag = "AutoFarm",
+    Callback = function(value) end,
+})
+```
+
+Methods: `Toggle:Set(bool)`, `Toggle:Get()`
+
+### Slider
+
+```lua
+local Slider = Category:AddSlider({
+    Title = "Walk Speed",
+    Description = "How fast you move",
+    Min = 16,
+    Max = 200,
+    Default = 16,
+    Increment = 1,        -- decimals work too, e.g. 0.1
+    Suffix = " studs",
+    Flag = "WalkSpeed",
+    Watch = function()    -- optional: slider follows this value live
+        return humanoid.WalkSpeed
+    end,
+    Callback = function(value) end,
+})
+```
+
+Methods: `Slider:Set(number)`, `Slider:Get()`
+
+Users can click the number to type a value, and right-click the slider to reset it.
+
+### Input
+
+```lua
+local Input = Category:AddInput({
+    Title = "Target",
+    Description = "Player name",
+    Placeholder = "Username",
+    Default = "",
+    ClearOnFocus = false,
+    Flag = "TargetName",
+    Callback = function(text) end,   -- fires when the box loses focus
+})
+```
+
+Methods: `Input:Set(text)`, `Input:Get()`
+
+### Keybind
+
+```lua
+local Keybind = Category:AddKeybind({
+    Title = "Fly",
+    Description = "Toggles flight",
+    Default = Enum.KeyCode.F,
+    Mode = "Toggle",       -- "Press" (default), "Toggle", "Hold" or "Always"
+    ModeSwitch = true,     -- false = user can't change the mode
+    Flag = "FlyKey",
+    Callback = function(value) end,
+    Pressed = function(key) end,          -- key went down
+    Released = function(key) end,         -- key went up
+    ChangedCallback = function(key) end,  -- user picked a new key
+    ModeChanged = function(mode) end,
+})
+```
+
+What `Callback` receives depends on the mode:
+
+| Mode | Callback |
+|---|---|
+| `Press` | The key, every time it is pressed |
+| `Toggle` | `true` / `false`, flips on each press |
+| `Hold` | `true` while held, `false` on release |
+| `Always` | Stays `true` |
+
+| Method | What it does |
+|---|---|
+| `Keybind:Set(keyCode)` / `:Get()` | Change / read the key |
+| `Keybind:GetState()` | Current on/off state |
+| `Keybind:SetState(bool)` | Force the state (Toggle and Hold modes) |
+| `Keybind:GetMode()` / `:SetMode(mode)` | Read / change the mode (not for `Press` keybinds) |
+
+For the user: click the key to rebind, `Esc` cancels, `Backspace` clears it. Click the mode label (or right-click the key) to switch modes. Keybinds don't fire while typing in a textbox.
+
+### Dropdown
+
+```lua
+local Dropdown = Category:AddDropdown({
+    Title = "Weapon",
+    Description = "Pick one",
+    Values = { "Sword", "Bow", "Staff" },
+    Default = "Sword",     -- use a table when Multi is on
+    Multi = false,         -- allow several selections
+    Searchable = true,     -- search box inside the list
+    Flag = "Weapon",
+    Callback = function(selected) end,   -- a value, or a list when Multi is on
+})
+```
+
+| Method | What it does |
+|---|---|
+| `Dropdown:Set(value)` | Select a value (or a list) |
+| `Dropdown:Get()` | Current selection |
+| `Dropdown:SetValues(list)` | Replace the options |
+| `Dropdown:Refresh()` | Re-read a live list (see below) |
+
+**Live lists:** `Values` can also be a function. It is re-read whenever the dropdown opens, and whenever one of the `RefreshOn` signals fires.
+
+```lua
+Category:AddDropdown({
+    Title = "Team",
+    Values = function()
+        local names = {}
+        for _, team in ipairs(game.Teams:GetTeams()) do
+            table.insert(names, team.Name)
+        end
+        return names
+    end,
+    RefreshOn = { game.Teams.ChildAdded, game.Teams.ChildRemoved },
+})
+```
+
+### Player dropdown
+
+A dropdown that lists players and keeps itself up to date. Takes the same options as a normal dropdown.
+
+```lua
+Category:AddPlayerDropdown({
+    Title = "Player",
+    IncludeSelf = false,   -- true = list yourself too
+    Callback = function(name) end,
+})
+```
+
+### Color picker
+
+```lua
+local Picker = Category:AddColorPicker({
+    Title = "ESP Color",
+    Description = "Box color",
+    Default = Color3.fromRGB(255, 0, 0),
+    Flag = "EspColor",
+    Callback = function(color) end,
+})
+```
+
+Methods: `Picker:Set(color3)`, `Picker:Get()`
+
+It has a palette, a hue bar, preset swatches and a hex box. Right-clicking the header resets it.
+
+### Separator
+
+```lua
+local Separator = Category:AddSeparator({ Text = "Advanced" })
+```
+
+Methods: `Separator:SetText(text)`, `:SetVisible(bool)`, `:Destroy()`
+
+### Paragraph
+
+```lua
+local Paragraph = Category:AddParagraph({
+    Title = "Info",
+    Content = "Any text you like. It wraps automatically.",
+})
+```
+
+Methods: `Paragraph:SetTitle(text)`, `Paragraph:SetContent(text)`, `:SetVisible(bool)`, `:Destroy()`
+
+---
+
+## Notifications
+
+```lua
+local Notification = Window:Notify({
+    Title = "Saved",
+    Content = "Your settings were saved.",
+    Type = "Success",      -- "Info" (default), "Success", "Warning" or "Error"
+    Icon = "bell",         -- optional, overrides the type icon
+    Duration = 5,          -- seconds; 0 = stays until closed
+    Callback = function() end,   -- runs when the notification is clicked
+    Actions = {            -- optional buttons
+        { Title = "Undo", Primary = true, Callback = function() end },
+        { Title = "Dismiss" },
+    },
+})
+```
+
+Methods: `Notification:Close()`, `Notification:SetTitle(text)`, `Notification:SetContent(text)`
+
+Hovering pauses the timer, clicking closes it, and at most 5 are shown at once.
+
+---
+
+## Dialogs
+
+A small popup inside the window that asks the user something.
+
+```lua
+local Dialog = Window:Dialog({
+    Title = "Are you sure?",
+    Content = "This can't be undone.",
+    Buttons = {
+        { Title = "Cancel" },
+        {
+            Title = "Delete",
+            Primary = true,
+            Color = Color3.fromRGB(235, 87, 87),   -- optional
+            Callback = function() end,
+        },
+    },
+})
+
+Dialog.Close() -- close it from code
+```
+
+Clicking outside the dialog closes it. Without `Buttons` you get a single "OK".
+
+---
+
+## Tooltips
+
+Most components take a `Tooltip` option. You can also attach one to any GUI object:
+
+```lua
+Window:AttachTooltip(someGuiObject, "Hello!")
+Window:AttachTooltip(someGuiObject, function()
+    return "Dynamic text"
+end)
+```
+
+---
+
+## Icons
+
+Anywhere an icon is accepted, you can pass:
+
+- A [Lucide](https://lucide.dev/icons) icon name: `"home"`, `"settings"`, `"swords"`
+- An asset id: `10734950309` or `"10734950309"`
+- A full asset string: `"rbxassetid://10734950309"`
+
+The Lucide set is downloaded once and then cached.
+
+---
+
+## Themes
+
+### Presets
+
+`Default`, `Dark`, `Light`, `Midnight`, `Amoled`, `Ocean`, `Rose`, `Nord`, `Mocha`, `Tokyo`, `Gruvbox`
+
+```lua
+Window:SetThemePreset("Midnight")
+```
+
+### Changing colors
+
+```lua
+Window:SetAccent(Color3.fromRGB(255, 120, 80))
+Window:SetThemeColor("WindowBackground", Color3.fromRGB(15, 15, 18))
+```
+
+You can also pass a `Theme` table to `CreateWindow` to override any key from the start.
+
+### Theme keys
+
+| Key | Used for |
+|---|---|
+| `Accent` | Highlight color |
+| `WindowBackground` | Main window |
+| `CategoryBackground` | Category boxes |
+| `GradientTop` | Dialog background |
+| `GradientBottom` | Popups, notifications, tooltips |
+| `Stroke`, `MainStroke` | Outlines and dividers |
+| `TitleText`, `PrimaryText`, `SecondaryText`, `NavText` | Text colors |
+| `IconColor` | Icons |
+| `ToggleKnob`, `ToggleKnobActive` | Toggle knob off / on |
+| `SliderEmpty` | Empty part of sliders |
+| `HolderColor`, `HolderTransparency` | Component rows |
+| `HoverColor`, `HoverTransparency` | Hover highlight |
+
+### Sharing themes
+
+```lua
+local json = Window:ExportTheme()   -- returns a JSON string
+Window:ImportTheme(json)            -- applies one
+```
+
+The exported theme also carries the background effect and its density.
+
+---
+
+## Background effects
+
+Animated backdrops behind the content.
+
+`None`, `Particles`, `Snow`, `Rain`, `Bubbles`, `Fireflies`, `Embers`, `Stars`, `Comets`, `Bokeh`, `Aurora`, `Confetti`
+
+```lua
+Window:SetBackgroundEffect("Snow")
+Window:SetEffectDensity(40)   -- 8 to 80
+```
+
+The choice is remembered between sessions.
+
+---
+
+## Configs
+
+Every component with a `Flag` is saved: toggles, sliders, inputs, dropdowns, color pickers and keybinds (key and mode).
+
+Users can manage configs from the Settings tab, so you usually only need one line at the end of your script:
+
+```lua
+Window:LoadAutoloadConfig()
+```
+
+If you want to control it from code:
+
+| Method | What it does |
+|---|---|
+| `Window:SaveConfig(name)` | Saves all flagged values |
+| `Window:LoadConfig(name)` | Loads a config |
+| `Window:DeleteConfig(name)` | Deletes a config |
+| `Window:GetConfigs()` | List of saved config names |
+| `Window:ResetConfig()` | Puts every flagged value back to its default |
+| `Window:ExportConfig()` | Returns the current config as JSON |
+| `Window:ImportConfig(json)` | Applies a JSON config |
+| `Window:SetAutoSave(bool)` | Keeps the active config updated automatically |
+| `Window:SetAutoload(name)` | Config(s) to load on startup; accepts a name or a list |
+| `Window:GetAutoload()` / `GetAutoloads()` | First autoload name / all of them |
+| `Window:LoadAutoloadConfig()` | Loads the autoload configs, in order |
+
+Good to know:
+
+- `SaveConfig` and `LoadConfig` without a name use the active config (the last one saved or loaded).
+- Pass `true` as the second argument to `SaveConfig`, `LoadConfig` or `ImportConfig` to skip the notification.
+- Config names can contain letters, numbers, spaces, `_` and `-`.
+- If auto save is on, `ResetConfig` detaches the active config so your saved file isn't overwritten with defaults.
+- If the executor has no file functions, configs are kept in memory for the session.
+
+---
+
+## Tab bar
+
+The tab bar can sit on any edge. On the left or right it becomes a sidebar that can be collapsed to icons and resized.
+
+| Method | What it does |
+|---|---|
+| `Window:SetNavPosition(side)` | `"Top"`, `"Bottom"`, `"Left"` or `"Right"` |
+| `Window:GetNavPosition()` | Current side |
+| `Window:SetNavCollapsed(bool)` | Icons-only sidebar (left/right only) |
+| `Window:IsNavCollapsed()` | `true` if collapsed |
+| `Window:SetNavWidth(number)` | Sidebar width, 112 to 260 |
+
+---
+
+## Other window methods
+
+| Method | What it does |
+|---|---|
+| `Window:Show()` / `Hide()` / `ToggleVisibility()` | Show or hide the window |
+| `Window:SetTitle(text)` | Changes the title |
+| `Window:SetIcon(icon)` | Changes the logo |
+| `Window:SetMaximized(bool)` / `IsMaximized()` | Fullscreen mode |
+| `Window:FocusSearch()` | Puts the cursor in the search bar |
+| `Window:OpenSettings()` | Opens the settings page |
+| `Window:GetSettingsTab()` | Returns the settings tab |
+| `Window:SetKeybindListVisible(bool)` | On-screen list of all keybinds |
+| `Window:UnloadGui()` | Removes the UI with an animation; pass `true` to remove it instantly |
+
+If you need the raw instances: `Window.ScreenGui`, `Window.Main`, `Window.TitleLabel`.
+
+---
+
+## Built-in settings tab
+
+The gear button in the top bar opens a settings page that is already filled in:
+
+- **Interface:** accent color, theme preset, tab bar position, compact sidebar, window opacity, background effect, effect density
+- **Behavior:** toggle-UI keybind (RightShift by default), keybind list, keep the window on screen, reset layout, unload
+- **Configs:** save, load, delete, autoload, auto save, reset to defaults, JSON import/export
+- **Custom Theme:** background and text colors, holder opacity, theme import/export
+
+You can add your own categories to it:
+
+```lua
+local Settings = Window:GetSettingsTab()
+local Extra = Settings:AddCategory({ Title = "Extra", Side = "Left" })
+```
+
+---
+
+## What users get for free
+
+No code needed for any of these:
+
+- **Move:** drag the top bar. Double-click it to minimize.
+- **Resize:** drag any edge or corner.
+- **Top bar buttons:** settings, minimize, maximize, close (close only hides the window).
+- **Show / hide:** RightShift, changeable in Settings. Mobile users get a floating open button.
+- **Search:** `Ctrl + F`. It searches every tab at once; click a result (or press Enter) to jump to it.
+- **Switch tabs:** `Ctrl + Tab` and `Ctrl + Shift + Tab`.
+- **Move the tab bar:** drag it to any edge of the window.
+- **Sidebar:** collapse it with the button at the bottom, or drag its divider to resize.
+- **Categories:** click the header to fold, right-click to fold or unfold all of them, and use the pop-out button to turn one into a floating panel you can drag anywhere.
+- **Reset a value:** right-click a slider or a color picker header.
+- **Keybind list:** a draggable on-screen list showing every keybind and its state.
+- **Remembered layout:** position, size and tab bar are restored next time.
+- Smooth scrolling, tooltips, plus intro and unload animations.
+
+---
+
+## Files
+
+Everything is stored in a `NexoUI` folder in the executor's workspace:
+
+| Path | Content |
+|---|---|
+| `NexoUI/<Title>.layout` | Window position, size and tab bar |
+| `NexoUI/<Title>/<name>.json` | Saved configs |
+| `NexoUI/<Title>/_meta.cfg` | Autoload, auto save and effect preferences |
+| `NexoUI/*.cache` | Icon cache |
+
+`<Title>` is the window title, so two scripts with different titles never share configs.
