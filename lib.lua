@@ -1046,7 +1046,6 @@ local function BeginFloatDrag(cat, input: InputObject)
     }
 end
 
--- sadece ucus suresince yasayan kare dongusu
 local function RunFlight(cat, duration: number, step: (t: number, alpha: number) -> (), done: () -> ())
     local window = cat._window
     local started = os.clock()
@@ -2372,7 +2371,7 @@ function Window:_transitionTheme(target: {[string]: any}, onDone: (() -> ())?)
             to[key] = value
         end
     end
-
+    self._themeTarget = to
     task.spawn(function()
         local started = os.clock()
         while true do
@@ -2401,7 +2400,7 @@ function Window:_transitionTheme(target: {[string]: any}, onDone: (() -> ())?)
             end
             RunService.Heartbeat:Wait()
         end
-
+        self._themeTarget = nil
         if onDone then
             onDone()
         end
@@ -2949,31 +2948,50 @@ end
 
 do
     local WHITE = Color3.new(1, 1, 1)
-    local INTRO_GLYPHS = "ABCDEFGHJKLMNPQRSTUVWXYZ0123456789#%&$"
-    local INTRO_OPEN = 0.22
-    local INTRO_BAR = 0.26
-    local INTRO_BODY_AT = 0.5
-    local INTRO_BODY = 0.62
-    local INTRO_END = INTRO_BODY_AT + INTRO_BODY
+    local ASH = Color3.fromRGB(214, 204, 196)
+
+    local GLYPH_UPPER = "ABCDEFGHJKLMNPQRSTUVWXYZ"
+    local GLYPH_LOWER = "abcdefghjkmnopqrstuvwxyz"
+    local GLYPH_DIGIT = "0123456789"
+    local GLYPH_SYMBOL = "#%$@*+=?!/^~"
+    local TEXT_MAX_CHARS = 40
+    local TEXT_MAX_LABELS = 160
+    local TEXT_RATE = 1 / 30
+
+    local STAGE_PAD = 8
+    local GATHER, SCATTER, DRIFT = 1, 2, 3
+
+    local INTRO_GATHER = 0.22
+    local INTRO_HEAD = 0.26
     local INTRO_HOLD = 1.2
-    local INTRO_SPARK = TweenInfo.new(0.7, Enum.EasingStyle.Linear, Enum.EasingDirection.Out, -1)
-    local INTRO_GLINT = TweenInfo.new(0.75, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut)
+    local INTRO_RING = TweenInfo.new(0.9, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
 
     local UNLOAD_FADE = TweenInfo.new(0.22, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
-    local UNLOAD_IGNITE = TweenInfo.new(0.16, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
-    local UNLOAD_SNUFF = TweenInfo.new(0.2, Enum.EasingStyle.Quint, Enum.EasingDirection.In)
+    local UNLOAD_LEAD = 0.2
 
-    local function ease(alpha: number, style: Enum.EasingStyle, direction: Enum.EasingDirection): number
-        return TweenService:GetValue(math.clamp(alpha, 0, 1), style, direction)
+    -- text scramble -----------------------------------------------------
+
+    local function pick(pool: string, random: Random): string
+        local index = random:NextInteger(1, #pool)
+        return string.sub(pool, index, index)
     end
 
-    local function alphaRamp(...: number): NumberSequence
-        local values = { ... }
-        local points = {}
-        for index = 1, #values, 2 do
-            table.insert(points, NumberSequenceKeypoint.new(values[index], values[index + 1]))
+    -- digit -> digit, letter -> letter (case kept, a few symbols mixed in), symbol -> symbol
+    local function glyphFor(char: string, random: Random): string
+        if #char > 1 then
+            return pick(GLYPH_LOWER, random)
         end
-        return NumberSequence.new(points)
+        local byte = string.byte(char)
+        if byte >= 48 and byte <= 57 then
+            return pick(GLYPH_DIGIT, random)
+        elseif byte >= 65 and byte <= 90 then
+            return pick(random:NextNumber() < 0.1 and GLYPH_SYMBOL or GLYPH_UPPER, random)
+        elseif byte >= 97 and byte <= 122 then
+            return pick(random:NextNumber() < 0.1 and GLYPH_SYMBOL or GLYPH_LOWER, random)
+        elseif string.find(GLYPH_SYMBOL, char, 1, true) then
+            return pick(GLYPH_SYMBOL, random)
+        end
+        return char
     end
 
     local function splitChars(text: string): {string}?
@@ -2983,11 +3001,269 @@ do
                 table.insert(chars, utf8.char(code))
             end
         end)
-        if not ok or #chars == 0 or #chars > 48 then
+        if not ok or #chars == 0 or #chars > TEXT_MAX_CHARS then
             return nil
         end
         return chars
     end
+
+    local function canScramble(object: Instance): boolean
+        if object:IsA("TextLabel") or object:IsA("TextButton") then
+            return true
+        end
+        return object:IsA("TextBox") and object:GetAttribute("NexoScramble") == true
+    end
+
+    -- every text that is really on screen right now (respects Visible + clipping)
+    local function collectText(root: GuiObject)
+        local found = {}
+        local rp, rs = root.AbsolutePosition, root.AbsoluteSize
+
+        local function visit(parent: Instance, x0: number, y0: number, x1: number, y1: number)
+            for _, child in ipairs(parent:GetChildren()) do
+                if #found >= TEXT_MAX_LABELS then
+                    return
+                end
+                if child:IsA("GuiObject") and child.Visible then
+                    local p, s = child.AbsolutePosition, child.AbsoluteSize
+                    local cx0, cy0, cx1, cy1 = p.X, p.Y, p.X + s.X, p.Y + s.Y
+
+                    if canScramble(child) and cx1 > x0 and cx0 < x1 and cy1 > y0 and cy0 < y1 then
+                        local label = child :: any
+                        local text = label.Text
+                        local rich = (not child:IsA("TextBox")) and label.RichText
+                        if text ~= "" and not label.TextWrapped and label.TextTransparency < 0.95
+                            and not (rich and string.find(text, "[<&]")) then
+                            local chars = splitChars(text)
+                            if chars then
+                                local anchor = cx0
+                                if label.TextXAlignment == Enum.TextXAlignment.Right then
+                                    anchor = cx1
+                                elseif label.TextXAlignment == Enum.TextXAlignment.Center then
+                                    anchor = (cx0 + cx1) / 2
+                                end
+                                table.insert(found, {
+                                    label = label,
+                                    chars = chars,
+                                    text = text,
+                                    written = text,
+                                    x = math.clamp(anchor - rp.X, 0, rs.X),
+                                    start = 0,
+                                    span = 0.4,
+                                    done = false,
+                                })
+                            end
+                        end
+                    end
+
+                    if child.ClipsDescendants then
+                        local nx0, ny0 = math.max(x0, cx0), math.max(y0, cy0)
+                        local nx1, ny1 = math.min(x1, cx1), math.min(y1, cy1)
+                        if nx1 > nx0 and ny1 > ny0 then
+                            visit(child, nx0, ny0, nx1, ny1)
+                        end
+                    else
+                        visit(child, x0, y0, x1, y1)
+                    end
+                end
+            end
+        end
+
+        visit(root, rp.X, rp.Y, rp.X + rs.X, rp.Y + rs.Y)
+        return found
+    end
+
+    -- dissolve = false: noise resolves into the real text (left -> right)
+    -- dissolve = true : real text decays into noise and stays noisy
+    local function stepText(entries, now: number, random: Random, dissolve: boolean)
+        for _, entry in ipairs(entries) do
+            if not entry.done and now >= entry.start then
+                local label = entry.label
+                if not label.Parent or label.Text ~= entry.written then
+                    entry.done = true -- someone else changed it, hands off
+                else
+                    local k = (now - entry.start) / entry.span
+                    if k >= 1 and not dissolve then
+                        label.Text = entry.text
+                        entry.done = true
+                    else
+                        local chars = entry.chars
+                        local count = #chars
+                        k = math.clamp(k, 0, 1)
+                        local edge = dissolve and math.ceil(count * k) or math.floor(count * k)
+                        local out = table.create(count)
+                        for index, char in ipairs(chars) do
+                            local keep = index <= edge
+                            if dissolve then
+                                keep = not keep
+                            end
+                            out[index] = keep and char or glyphFor(char, random)
+                        end
+                        local text = table.concat(out)
+                        label.Text = text
+                        entry.written = text
+                    end
+                end
+            end
+        end
+    end
+
+    local function restoreText(entries)
+        for _, entry in ipairs(entries) do
+            if not entry.done then
+                entry.done = true
+                local label = entry.label
+                pcall(function()
+                    if label.Parent and label.Text == entry.written then
+                        label.Text = entry.text
+                    end
+                end)
+            end
+        end
+    end
+
+    -- dust --------------------------------------------------------------
+
+    local function dustPalette(theme): {Color3}
+        local ink = theme.PrimaryText
+        local accent = theme.Accent
+        return {
+            theme.WindowBackground:Lerp(ink, 0.2),
+            theme.WindowBackground:Lerp(ink, 0.36),
+            theme.CategoryBackground:Lerp(ink, 0.26),
+            theme.CategoryBackground:Lerp(ink, 0.44),
+            theme.SecondaryText,
+            ink,
+            accent,
+            accent:Lerp(WHITE, 0.35),
+        }
+    end
+
+    local function grain(random: Random, palette: {Color3}, mode: number, born: number, life: number,
+        x: number, y: number, dx: number, dy: number, size: number, alpha: number, sway: number)
+        local length = math.sqrt(dx * dx + dy * dy)
+        local nx, ny = 0, 1
+        if length > 1 then
+            nx, ny = -dy / length, dx / length
+        end
+        return {
+            mode = mode, born = born, life = life,
+            x = x, y = y, dx = dx, dy = dy, nx = nx, ny = ny,
+            size = size, alpha = alpha, sway = sway,
+            phase = random:NextNumber(0, math.pi * 2),
+            freq = random:NextNumber(3, 8),
+            rot = random:NextNumber(0, 90),
+            spin = random:NextNumber(-220, 220),
+            color = palette[random:NextInteger(1, #palette)],
+        }
+    end
+
+    -- closed-form particles: no per-particle tweens, frames are pooled
+    local function newDust(parent: Instance, zIndex: number)
+        local layer = Create("Frame", {
+            Name = "Dust",
+            BackgroundTransparency = 1,
+            BorderSizePixel = 0,
+            Size = UDim2.fromScale(1, 1),
+            ZIndex = zIndex,
+            Parent = parent,
+        })
+        local live, spare = {}, {}
+
+        local function emit(p)
+            local frame = table.remove(spare)
+            if not frame then
+                frame = Instance.new("Frame")
+                frame.AnchorPoint = Vector2.new(0.5, 0.5)
+                frame.BorderSizePixel = 0
+                frame.Parent = layer
+            end
+            frame.BackgroundColor3 = p.color
+            frame.BackgroundTransparency = 1
+            frame.Visible = true
+            p.frame = frame
+            live[#live + 1] = p
+        end
+
+        local function step(now: number)
+            for index = #live, 1, -1 do
+                local p = live[index]
+                local frame = p.frame
+                local k = (now - p.born) / p.life
+                if k >= 1 then
+                    frame.Visible = false
+                    spare[#spare + 1] = frame
+                    local last = #live
+                    live[index] = live[last]
+                    live[last] = nil
+                elseif k >= 0 then
+                    local travel, alpha, size, sway
+                    local mode = p.mode
+                    if mode == GATHER then
+                        travel = k * k
+                        alpha = math.min(k * 5, 1) * math.min((1 - k) * 9, 1)
+                        size = p.size * (1 - 0.5 * travel)
+                        sway = (1 - k) * (1 - k)
+                    elseif mode == SCATTER then
+                        travel = k * math.sqrt(k)
+                        alpha = math.min(k * 16, 1) * (1 - k) * math.sqrt(1 - k)
+                        size = p.size * (1 - 0.6 * k)
+                        sway = k
+                    else
+                        travel = k
+                        alpha = math.sin(math.pi * k)
+                        size = p.size
+                        sway = 1
+                    end
+                    local wave = math.sin(p.phase + k * p.freq) * p.sway * sway
+                    frame.Position = UDim2.fromOffset(
+                        p.x + p.dx * travel + p.nx * wave,
+                        p.y + p.dy * travel + p.ny * wave
+                    )
+                    frame.Size = UDim2.fromOffset(size, size)
+                    frame.BackgroundTransparency = 1 - alpha * p.alpha
+                    frame.Rotation = p.rot + p.spin * k
+                end
+            end
+        end
+
+        return { layer = layer, live = live, emit = emit, step = step }
+    end
+
+    -- sweep -------------------------------------------------------------
+
+    local function sweepEase(p: number): number
+        return 0.5 - 0.5 * math.cos(math.pi * math.clamp(p, 0, 1))
+    end
+
+    local function sweepTime(f: number): number -- inverse of sweepEase
+        return math.acos(1 - 2 * math.clamp(f, 0, 1)) / math.pi
+    end
+
+    -- soft vertical edge at `front` (px from the stage's left side)
+    -- reveal = true : everything left of the edge is visible
+    -- reveal = false: everything left of the edge is gone
+    local function setMask(gradient: UIGradient, front: number, soft: number, width: number, reveal: boolean)
+        local function at(time: number): number
+            local v = math.clamp((time * width - (front - soft)) / (soft * 2), 0, 1)
+            return reveal and v or 1 - v
+        end
+        local a = (front - soft) / width
+        local b = (front + soft) / width
+        local points = { NumberSequenceKeypoint.new(0, at(0)) }
+        local last = 0
+        if a > 0.002 and a < 0.998 then
+            table.insert(points, NumberSequenceKeypoint.new(a, at(a)))
+            last = a
+        end
+        if b > last + 0.002 and b < 0.998 then
+            table.insert(points, NumberSequenceKeypoint.new(b, at(b)))
+        end
+        table.insert(points, NumberSequenceKeypoint.new(1, at(1)))
+        gradient.Transparency = NumberSequence.new(points)
+    end
+
+    -- intro: the window condenses out of dust ----------------------------
 
     function Window:_playIntro(config)
         config = config or {}
@@ -3001,34 +3277,61 @@ do
             end
             self:_clampToScreen(false)
 
-            local full = main.Size
+            local rest, full = main.Position, main.Size
             local W, H = full.X.Offset, full.Y.Offset
-            local topbar = main:FindFirstChild("Topbar")
-            if not topbar or self._minimized or self._maximized or self._maxAnimating
-                or full.X.Scale ~= 0 or full.Y.Scale ~= 0 or H < TOPBAR_H + 80 then
+            if self._minimized or self._maximized or self._maxAnimating
+                or full.X.Scale ~= 0 or full.Y.Scale ~= 0 or W < 120 or H < TOPBAR_H + 80 then
                 self._loading = false
                 self:Show()
                 return
             end
 
-            local accent = self._theme.Accent
-            local title = self.TitleLabel
             local speed = math.clamp(tonumber(config.IntroSpeed) or 1, 0.6, 1.6)
             local random = Random.new()
-            local temps = {}
+            local PAD = STAGE_PAD
+            local stageW = W + PAD * 2
+            local soft = math.clamp(stageW * 0.07, 28, 64)
+            local sweep = math.clamp(0.62 + W / 3000, 0.7, 1)
+            local total = math.clamp(math.floor(W * H / 1300), 120, 380)
+            local palette = dustPalette(self._theme)
             local pendingSave = false
-            local t, held, opened = 0, 0, false
 
+            -- lock everything that could move / resize / save the window meanwhile
             self._shown = true
             self._visAnimating = true
             self._minimizeAnimating = true
+            self._maxAnimating = true
             self._saveLayout = function()
                 pendingSave = true
             end
 
-            local function temp(instance)
-                table.insert(temps, instance)
-                return instance
+            local stage = Create("CanvasGroup", {
+                Name = "IntroStage",
+                BackgroundTransparency = 1,
+                BorderSizePixel = 0,
+                Position = UDim2.new(rest.X.Scale, rest.X.Offset - PAD, rest.Y.Scale, rest.Y.Offset - PAD),
+                Size = UDim2.fromOffset(stageW, H + PAD * 2),
+                Parent = gui,
+            })
+            local mask = Create("UIGradient", { Parent = stage })
+            setMask(mask, -soft, soft, stageW, true)
+
+            local glow = gui:FindFirstChild("MainShadow")
+            local glowBase: number? = nil
+            if glow and glow:IsA("ImageLabel") then
+                glowBase = glow.ImageTransparency
+            end
+
+            local shadows = {}
+            for _, child in ipairs(main:GetChildren()) do
+                if child.ClassName == "UIShadow" then
+                    pcall(function()
+                        local shadow = child :: any
+                        local value = shadow.Transparency
+                        shadow.Transparency = 1
+                        table.insert(shadows, { inst = shadow, value = value })
+                    end)
+                end
             end
 
             local shield = Create("TextButton", {
@@ -3040,175 +3343,88 @@ do
                 Parent = main,
             })
 
-            local ring = temp(Create("Frame", {
-                Name = "IntroRing",
-                BackgroundTransparency = 1,
-                BorderSizePixel = 0,
-                Position = UDim2.fromOffset(2, 2),
-                Size = UDim2.new(1, -4, 1, -4),
-                Visible = false,
-                ZIndex = 880,
-                Parent = main,
-            }))
-            Create("UICorner", { CornerRadius = UDim.new(0, 8), Parent = ring })
-            local ringStroke = Create("UIStroke", {
-                Color = accent,
-                Thickness = 1.5,
-                Transparency = 1,
-                Parent = ring,
-            })
+            local veil = nil
+            if glow and glowBase then
+                veil = Create("CanvasGroup", {
+                    Name = "IntroVeil",
+                    BackgroundTransparency = 1,
+                    BorderSizePixel = 0,
+                    GroupTransparency = 1,
+                    Size = UDim2.fromScale(1, 1),
+                    ZIndex = 0,
+                    Parent = gui,
+                })
+                glow.Parent = veil
+            end
 
-            local beam = Create("Frame", {
-                Name = "IntroBeam",
-                AnchorPoint = Vector2.new(0.5, 0.5),
+            local cloud = Create("Frame", {
+                Name = "IntroCloud",
                 BackgroundTransparency = 1,
                 BorderSizePixel = 0,
-                Size = UDim2.fromOffset(2, 2),
+                Position = stage.Position,
+                Size = stage.Size,
                 ZIndex = 3,
                 Parent = gui,
             })
-            local halo = Create("Frame", {
-                AnchorPoint = Vector2.new(0.5, 0.5),
-                BackgroundColor3 = accent,
-                BackgroundTransparency = 0.6,
-                BorderSizePixel = 0,
-                Position = UDim2.fromScale(0.5, 0.5),
-                Size = UDim2.new(0.85, 0, 0, 14),
-                Parent = beam,
-            })
-            Create("UICorner", { CornerRadius = UDim.new(1, 0), Parent = halo })
-            Create("UIGradient", { Rotation = 90, Transparency = alphaRamp(0, 1, 0.5, 0, 1, 1), Parent = halo })
+            local dust = newDust(cloud, 1)
+            local accent = self._theme.Accent
 
-            local spill = Create("Frame", {
-                AnchorPoint = Vector2.new(0.5, 1),
-                BackgroundColor3 = accent,
+            local edge = Create("Frame", {
+                Name = "Edge",
+                AnchorPoint = Vector2.new(0.5, 0),
+                BackgroundColor3 = accent:Lerp(WHITE, 0.45),
                 BackgroundTransparency = 1,
                 BorderSizePixel = 0,
-                Position = UDim2.fromScale(0.5, 0),
-                Size = UDim2.new(1, -24, 0, 0),
-                Parent = beam,
-            })
-            Create("UIGradient", { Rotation = 90, Transparency = alphaRamp(0, 1, 1, 0.3), Parent = spill })
-
-            local core = Create("Frame", {
-                BackgroundColor3 = accent:Lerp(WHITE, 0.35),
-                BorderSizePixel = 0,
-                ClipsDescendants = true,
-                Size = UDim2.fromScale(1, 1),
+                Position = UDim2.fromOffset(0, PAD),
+                Size = UDim2.fromOffset(2, H),
                 ZIndex = 2,
-                Parent = beam,
+                Parent = cloud,
             })
-            Create("UIGradient", { Transparency = alphaRamp(0, 1, 0.2, 0, 0.8, 0, 1, 1), Parent = core })
-            local spark = Create("Frame", {
-                AnchorPoint = Vector2.new(0.5, 0),
-                BackgroundColor3 = WHITE,
-                BorderSizePixel = 0,
-                Position = UDim2.fromScale(-0.2, 0),
-                Size = UDim2.fromScale(0.3, 1),
-                Parent = core,
+            Create("UIGradient", {
+                Rotation = 90,
+                Transparency = NumberSequence.new({
+                    NumberSequenceKeypoint.new(0, 1),
+                    NumberSequenceKeypoint.new(0.2, 0),
+                    NumberSequenceKeypoint.new(0.8, 0),
+                    NumberSequenceKeypoint.new(1, 1),
+                }),
+                Parent = edge,
             })
-            Create("UIGradient", { Transparency = alphaRamp(0, 1, 0.5, 0, 1, 1), Parent = spark })
-            Tween(spark, INTRO_SPARK, { Position = UDim2.fromScale(1.2, 0) })
 
-            local function glow(alpha: number)
-                core.BackgroundTransparency = 1 - alpha
-                spark.BackgroundTransparency = 1 - alpha
-                halo.BackgroundTransparency = 1 - 0.4 * alpha
-                spill.BackgroundTransparency = 1 - 0.5 * alpha
+            main.Parent = stage
+            main.Position = UDim2.fromOffset(PAD, PAD)
+            main.Visible = true
+
+            local span = stageW + soft * 2
+            local t, held, textClock = 0, 0, 0
+            local sweepStart, settle = nil, 0
+            local entries = {}
+            local cloudBudget, gatherBudget, lastFront = 0, 0, -soft
+
+            local function frontAt(time: number): number
+                return -soft + span * sweepEase((time - sweepStart) / sweep)
+            end
+            local function arrival(x: number): number
+                return sweepStart + sweepTime((x + soft) / span) * sweep
             end
 
-            local function place(height: number)
-                local origin = main.Position
-                beam.Position = UDim2.new(
-                    origin.X.Scale, origin.X.Offset + W / 2,
-                    origin.Y.Scale, origin.Y.Offset + height
-                )
-            end
-
-            local buttons = {}
-            for _, child in ipairs(topbar:GetChildren()) do
-                if child:IsA("ImageButton") then
-                    local scale = child:FindFirstChildOfClass("UIScale")
-                    if scale then
-                        scale.Scale = 0.01
-                        table.insert(buttons, { scale = scale, x = child.Position.X.Offset })
+            local function puff()
+                local x = PAD + random:NextNumber(0, W)
+                local life = random:NextNumber(0.45, 0.85)
+                if sweepStart then
+                    life = math.min(life, arrival(x) - t)
+                    if life < 0.2 then
+                        return
                     end
                 end
+                dust.emit(grain(random, palette, DRIFT, t, life,
+                    x, PAD + random:NextNumber(0, H),
+                    random:NextNumber(-16, 16), random:NextNumber(-20, 8),
+                    random:NextNumber(1.5, 4.5), random:NextNumber(0.3, 0.85), random:NextNumber(3, 10)))
             end
-            table.sort(buttons, function(a, b)
-                return a.x > b.x
-            end)
-
-            local function tempScale(object: Instance?)
-                if object and object:IsA("GuiObject") then
-                    return temp(Create("UIScale", { Name = "IntroScale", Scale = 0.01, Parent = object }))
-                end
-                return nil
-            end
-
-            local logo = topbar:FindFirstChild("Logo")
-            local logoScale = tempScale(logo)
-            local searchScale = tempScale(topbar:FindFirstChild("SearchHolder"))
-            local accentLine = topbar:FindFirstChild("AccentLine")
-            local lineSize = accentLine and accentLine.Size or nil
-            if accentLine and lineSize then
-                accentLine.Size = UDim2.new(0, 0, lineSize.Y.Scale, lineSize.Y.Offset)
-            end
-            if logo then
-                logo.Rotation = -45
-            end
-            title.TextTransparency = 1
-
-            local titleText = title.Text
-            local scramble = nil
-
-            local cues = {}
-            local cursor = 1
-            local function at(time: number, fn: () -> ())
-                table.insert(cues, { time = time, fn = fn })
-            end
-
-            at(INTRO_OPEN + 0.07, function()
-                if logo and logoScale then
-                    Tween(logoScale, POP, { Scale = 1 })
-                    Tween(logo, POP, { Rotation = 0 })
-                end
-            end)
-            at(INTRO_OPEN + 0.09, function()
-                Tween(title, MEDIUM, { TextTransparency = 0 })
-                titleText = title.Text
-                local chars = splitChars(titleText)
-                if chars then
-                    scramble = { chars = chars, start = t, written = titleText, tick = 0 }
-                end
-            end)
-            for index, button in ipairs(buttons) do
-                at(INTRO_OPEN + 0.1 + (index - 1) * 0.045, function()
-                    Tween(button.scale, POP, { Scale = 1 })
-                end)
-            end
-            at(INTRO_OPEN + 0.1 + #buttons * 0.045, function()
-                if searchScale then
-                    Tween(searchScale, MEDIUM, { Scale = 1 })
-                end
-            end)
-            at(INTRO_OPEN + 0.12, function()
-                if accentLine and lineSize then
-                    Tween(accentLine, SLOW, { Size = lineSize })
-                end
-            end)
-            at(INTRO_BODY_AT, function()
-                local page = self._settingsOpen and self._settingsTab or self._activeTab
-                if page then
-                    self:_stagger(page)
-                end
-            end)
-            table.sort(cues, function(a, b)
-                return a.time < b.time
-            end)
 
             local finished = false
-            local conn: RBXScriptConnection? = nil
+            local conn = nil
 
             local function finish(clean: boolean)
                 if finished then
@@ -3221,62 +3437,62 @@ do
                 self._introCancel = nil
                 self._saveLayout = nil
                 self._minimizeAnimating = false
+                self._maxAnimating = false
                 self._visAnimating = false
                 self._loading = false
 
-                local alive = not self._unloaded and main.Parent ~= nil
-                if alive then
-                    main.Size = full
-                    main.Visible = true
-                    if scramble and title.Text == scramble.written then
-                        title.Text = titleText
+                restoreText(entries)
+                pcall(function()
+                    if main.Parent == stage then
+                        main.Parent = gui
+                        main.Position = rest
                     end
-                    scramble = nil
-                    if not clean then
-                        for _, button in ipairs(buttons) do
-                            Tween(button.scale, INSTANT, { Scale = 1 })
-                        end
-                        Tween(title, INSTANT, { TextTransparency = 0 })
-                        if accentLine and lineSize then
-                            Tween(accentLine, INSTANT, { Size = lineSize })
-                        end
-                        if logo then
-                            Tween(logo, INSTANT, { Rotation = 0 })
-                        end
+                    main.Visible = true
+                    if glow and veil and glow.Parent == veil then
+                        glow.Parent = gui
+                    end
+                end)
+
+                local alive = not self._unloaded and main.Parent ~= nil
+                for _, shadow in ipairs(shadows) do
+                    if alive and clean then
+                        SoftTween(shadow.inst, SLOW, { Transparency = shadow.value })
+                    else
+                        pcall(function()
+                            shadow.inst.Transparency = shadow.value
+                        end)
                     end
                 end
 
                 shield:Destroy()
-                beam:Destroy()
-
-                local function sweepTemps()
-                    for _, instance in ipairs(temps) do
-                        instance:Destroy()
-                    end
+                cloud:Destroy()
+                if veil then
+                    veil:Destroy()
+                end
+                if main.Parent ~= stage then
+                    stage:Destroy()
                 end
 
                 if alive and clean then
-                    Tween(ringStroke, SLOW, { Transparency = 1 })
-                    local glint = temp(Create("Frame", {
-                        Name = "IntroGlint",
-                        BackgroundColor3 = accent:Lerp(WHITE, 0.6),
-                        BackgroundTransparency = 0.86,
+                    local ring = Create("Frame", {
+                        Name = "IntroRing",
+                        BackgroundTransparency = 1,
                         BorderSizePixel = 0,
-                        Size = UDim2.fromScale(1, 1),
+                        Position = UDim2.fromOffset(1, 1),
+                        Size = UDim2.new(1, -2, 1, -2),
                         ZIndex = 870,
                         Parent = main,
-                    }))
-                    Create("UICorner", { CornerRadius = UDim.new(0, 10), Parent = glint })
-                    local sweep = Create("UIGradient", {
-                        Rotation = 20,
-                        Offset = Vector2.new(-1, 0),
-                        Transparency = alphaRamp(0, 1, 0.42, 1, 0.5, 0, 0.58, 1, 1, 1),
-                        Parent = glint,
                     })
-                    Tween(sweep, INTRO_GLINT, { Offset = Vector2.new(1, 0) })
-                    task.delay(0.85, sweepTemps)
-                else
-                    sweepTemps()
+                    Create("UICorner", { CornerRadius = UDim.new(0, 9), Parent = ring })
+                    local ringStroke = Create("UIStroke", {
+                        Color = accent,
+                        Thickness = 1.5,
+                        Transparency = 0.35,
+                        Parent = ring,
+                    })
+                    Tween(ringStroke, INTRO_RING, { Transparency = 1 }).Completed:Once(function()
+                        ring:Destroy()
+                    end)
                 end
 
                 if alive and pendingSave then
@@ -3294,81 +3510,88 @@ do
                         return
                     end
                     local step = math.min(dt, 1 / 30) * speed
+                    t += step
 
-                    if not opened then
-                        t = math.min(t + step, INTRO_OPEN)
-                        local k = ease(t / INTRO_OPEN, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
-                        beam.Size = UDim2.fromOffset(math.max(W * k, 2), 2)
-                        place(1)
-                        if t < INTRO_OPEN then
+                    if not sweepStart then
+                        cloudBudget = math.min(cloudBudget + step * total * 2.2, 24)
+                        while cloudBudget >= 1 do
+                            cloudBudget -= 1
+                            puff()
+                        end
+                        dust.step(t)
+
+                        if t < INTRO_GATHER then
                             return
                         end
                         if LucideLoading and held < INTRO_HOLD then
                             held += dt
                             return
                         end
-                        opened = true
-                        main.Size = UDim2.fromOffset(W, 2)
-                        main.Visible = true
+
+                        sweepStart = t
+                        settle = t + sweep
+                        entries = collectText(main)
+                        for _, entry in ipairs(entries) do
+                            local noise = table.create(#entry.chars)
+                            for index, char in ipairs(entry.chars) do
+                                noise[index] = glyphFor(char, random)
+                            end
+                            entry.written = table.concat(noise)
+                            entry.label.Text = entry.written
+                            entry.start = arrival(entry.x + PAD) - 0.1
+                            entry.span = 0.28 + #entry.chars * 0.012
+                            settle = math.max(settle, entry.start + entry.span + TEXT_RATE * 2)
+                        end
+                        settle = math.min(settle, t + sweep + 0.6)
+
+                        local page = self._settingsOpen and self._settingsTab or self._activeTab
+                        if page then
+                            self:_stagger(page)
+                        end
                         return
                     end
 
-                    t += step
-                    while cues[cursor] and t >= cues[cursor].time do
-                        local cue = cues[cursor]
-                        cursor += 1
-                        cue.fn()
+                    local p = math.clamp((t - sweepStart) / sweep, 0, 1)
+                    local front = frontAt(t)
+                    setMask(mask, front, soft, stageW, true)
+                    if veil then
+                        veil.GroupTransparency = 1 - p
                     end
 
-                    local h
-                    if t < INTRO_BODY_AT then
-                        h = 2 + (TOPBAR_H - 2) * ease((t - INTRO_OPEN) / INTRO_BAR,
-                            Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
-                    else
-                        h = TOPBAR_H + (H - TOPBAR_H) * ease((t - INTRO_BODY_AT) / INTRO_BODY,
-                            Enum.EasingStyle.Quart, Enum.EasingDirection.Out)
-                    end
-                    h = math.floor(h + 0.5)
-                    main.Size = UDim2.fromOffset(W, h)
+                    local onWindow = front > PAD and front < PAD + W
+                    edge.Position = UDim2.fromOffset(front, PAD)
+                    edge.BackgroundTransparency = onWindow and (0.25 + 0.5 * p) or 1
 
-                    local progress = math.clamp((t - INTRO_BODY_AT) / INTRO_BODY, 0, 1)
-                    beam.Size = UDim2.fromOffset(W, 2)
-                    place(h)
-                    spill.Size = UDim2.new(1, -24, 0, math.clamp(h - 4, 0, 44))
-                    glow(1 - math.clamp((progress - 0.5) / 0.5, 0, 1))
-
-                    ring.Visible = h > 12
-                    ringStroke.Transparency = 1 - 0.75 * math.clamp((h - 20) / 24, 0, 1)
-
-                    if scramble then
-                        local k = (t - scramble.start) / 0.42
-                        if title.Text ~= scramble.written then
-                            scramble = nil
-                        elseif k >= 1 then
-                            title.Text = titleText
-                            scramble = nil
-                        else
-                            scramble.tick += 1
-                            if scramble.tick % 2 == 1 then
-                                local chars = scramble.chars
-                                local solved = math.floor(#chars * k)
-                                local out = table.create(#chars)
-                                for index, char in ipairs(chars) do
-                                    if index <= solved or char == " " then
-                                        out[index] = char
-                                    else
-                                        local pick = random:NextInteger(1, #INTRO_GLYPHS)
-                                        out[index] = string.sub(INTRO_GLYPHS, pick, pick)
-                                    end
-                                end
-                                local text = table.concat(out)
-                                title.Text = text
-                                scramble.written = text
-                            end
+                    gatherBudget = math.min(gatherBudget + (front - lastFront) / span * total * 1.2, 30)
+                    lastFront = front
+                    while gatherBudget >= 1 do
+                        gatherBudget -= 1
+                        local life = random:NextNumber(INTRO_HEAD, INTRO_HEAD + 0.3)
+                        local tx = frontAt(t + life) -- lands exactly when the front gets there
+                        if tx > PAD and tx < PAD + W then
+                            local ox, oy = random:NextNumber(50, 180), random:NextNumber(-90, 60)
+                            dust.emit(grain(random, palette, GATHER, t, life,
+                                tx + ox, PAD + random:NextNumber(0, H) + oy, -ox, -oy,
+                                random:NextNumber(2, 5), random:NextNumber(0.5, 1), random:NextNumber(4, 14)))
                         end
                     end
 
-                    if t >= INTRO_END then
+                    if p < 1 then
+                        cloudBudget = math.min(cloudBudget + step * total * 1.2 * (1 - p), 24)
+                        while cloudBudget >= 1 do
+                            cloudBudget -= 1
+                            puff()
+                        end
+                    end
+                    dust.step(t)
+
+                    textClock += step
+                    if textClock >= TEXT_RATE then
+                        textClock = 0
+                        stepText(entries, t, random, false)
+                    end
+
+                    if t >= settle and (#dust.live == 0 or t > settle + 0.25) then
                         finish(true)
                     end
                 end)
@@ -3379,6 +3602,7 @@ do
             end)
         end)
     end
+
 
     function Window:UnloadGui(instant: boolean?)
         if self._unloaded then
@@ -3443,8 +3667,8 @@ do
                 local visible = self._shown == true and main.Visible and main.Parent ~= nil
                 local origin = gui.AbsolutePosition
                 local theme = self._theme
-                local accent = theme.Accent
 
+                -- floats, keybind list, tooltip... simply fade
                 local extras = Create("CanvasGroup", {
                     Name = "UnloadFade",
                     BackgroundTransparency = 1,
@@ -3473,6 +3697,7 @@ do
                     return
                 end
 
+                -- freeze whatever is still tweening the window
                 local holdMain = TweenService:Create(main, TweenInfo.new(1), {
                     Position = main.Position,
                     Size = main.Size,
@@ -3493,33 +3718,10 @@ do
                 if w < 8 or h < 8 then
                     return
                 end
-
-                for _, child in ipairs(main:GetChildren()) do
-                    if child.ClassName == "UIShadow" then
-                        SoftTween(child, UNLOAD_FADE, { Transparency = 1 })
-                    end
-                end
-                local glowImage = gui:FindFirstChild("MainShadow")
-                if glowImage and glowImage:IsA("ImageLabel") then
-                    local ghost = glowImage:Clone()
-                    glowImage:Destroy()
-                    ghost.Parent = gui
-                    Tween(ghost, UNLOAD_FADE, { ImageTransparency = 1 })
+                if main.Parent ~= gui then
+                    main.Parent = gui -- was mid show/hide inside the fader
                 end
 
-                local PAD = 2
-                local startX, endX = x - PAD, x + w + PAD
-                local clip = Create("Frame", {
-                    Name = "UnloadClip",
-                    BackgroundTransparency = 1,
-                    BorderSizePixel = 0,
-                    ClipsDescendants = true,
-                    Position = UDim2.fromOffset(startX, y - PAD),
-                    Size = UDim2.fromOffset(endX - startX, h + PAD * 2),
-                    Parent = gui,
-                })
-                main.Parent = clip
-                main.Position = UDim2.fromOffset(PAD, PAD)
                 Create("TextButton", {
                     Name = "UnloadShield",
                     BackgroundTransparency = 1,
@@ -3529,116 +3731,115 @@ do
                     Parent = main,
                 })
 
-                local dust = Create("Frame", {
-                    Name = "UnloadDust",
-                    BackgroundTransparency = 1,
-                    BorderSizePixel = 0,
-                    Size = UDim2.fromScale(1, 1),
-                    ZIndex = 5,
-                    Parent = gui,
-                })
-
-                local blade = Create("Frame", {
-                    Name = "UnloadBlade",
-                    AnchorPoint = Vector2.new(0.5, 0.5),
-                    BackgroundTransparency = 1,
-                    BorderSizePixel = 0,
-                    Position = UDim2.fromOffset(startX, y + h / 2),
-                    Size = UDim2.fromOffset(2, 0),
-                    ZIndex = 4,
-                    Parent = gui,
-                })
-                local edge = Create("Frame", {
-                    BackgroundColor3 = accent:Lerp(WHITE, 0.55),
-                    BorderSizePixel = 0,
-                    Size = UDim2.fromScale(1, 1),
-                    Parent = blade,
-                })
-                Create("UIGradient", {
-                    Rotation = 90,
-                    Transparency = alphaRamp(0, 1, 0.12, 0, 0.88, 0, 1, 1),
-                    Parent = edge,
-                })
-                local heat = Create("Frame", {
-                    BackgroundColor3 = accent,
-                    BorderSizePixel = 0,
-                    Position = UDim2.new(1, 0, 0, 6),
-                    Size = UDim2.new(0, 0, 1, -12),
-                    Parent = blade,
-                })
-                Create("UIGradient", { Transparency = NumberSequence.new(0.55, 1), Parent = heat })
-
+                local PAD = STAGE_PAD
+                local stageW = w + PAD * 2
+                local soft = math.clamp(stageW * 0.05, 18, 44)
+                local span = stageW + soft * 2
+                local sweep = math.clamp(0.75 + w / 2400, 0.85, 1.25)
+                local total = math.clamp(math.floor(w * h / 800), 70, 480)
+                local finishAt = UNLOAD_LEAD + sweep
                 local random = Random.new()
-                local palette = {
-                    theme.CategoryBackground:Lerp(WHITE, 0.28),
-                    theme.WindowBackground:Lerp(WHITE, 0.4),
-                    theme.SecondaryText,
-                    accent,
-                    accent:Lerp(WHITE, 0.4),
-                }
-                local function puff(px: number, py: number, dx: number, dy: number)
-                    local side = random:NextNumber(2, 5.5)
-                    local mote = Create("Frame", {
-                        AnchorPoint = Vector2.new(0.5, 0.5),
-                        BackgroundColor3 = palette[random:NextInteger(1, #palette)],
-                        BackgroundTransparency = random:NextNumber(0, 0.25),
-                        BorderSizePixel = 0,
-                        Position = UDim2.fromOffset(px, py),
-                        Rotation = random:NextNumber(0, 90),
-                        Size = UDim2.fromOffset(side, side),
-                        Parent = dust,
-                    })
-                    Tween(mote, TweenInfo.new(random:NextNumber(0.45, 0.95), Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
-                        Position = UDim2.fromOffset(px + dx, py + dy),
-                        Rotation = random:NextNumber(-160, 160),
-                        Size = UDim2.fromOffset(0, 0),
-                        BackgroundTransparency = 1,
-                    }).Completed:Once(function()
-                        mote:Destroy()
-                    end)
+
+                local palette = dustPalette(theme)
+                for index = 1, 6 do
+                    palette[index] = palette[index]:Lerp(ASH, 0.3)
                 end
 
-                Tween(blade, UNLOAD_IGNITE, { Size = UDim2.fromOffset(2, h) })
-                task.wait(UNLOAD_IGNITE.Time)
-
-                local duration = math.clamp(0.5 + w / 2600, 0.6, 1)
-                local rate = math.min(math.clamp(h / 1500, 0.1, 0.45), 340 / w)
-                local elapsed, last, budget = 0, startX, 0
-                while elapsed < duration do
-                    local dt = RunService.Heartbeat:Wait()
-                    elapsed = math.min(elapsed + math.min(dt, 1 / 30), duration)
-                    local k = ease(elapsed / duration, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut)
-                    local cut = math.floor(startX + (endX - startX) * k + 0.5)
-
-                    clip.Position = UDim2.fromOffset(cut, y - PAD)
-                    clip.Size = UDim2.fromOffset(endX - cut, h + PAD * 2)
-                    main.Position = UDim2.fromOffset(x - cut, PAD)
-                    blade.Position = UDim2.fromOffset(cut, y + h / 2)
-                    heat.Size = UDim2.new(0, math.clamp(x + w - cut, 0, 54), 1, -12)
-
-                    budget = math.min(budget + (cut - last) * rate, 20)
-                    last = cut
-                    local count = math.min(math.floor(budget), 10)
-                    budget -= count
-                    for _ = 1, count do
-                        puff(
-                            cut + random:NextNumber(-3, 3),
-                            y + random:NextNumber(0, h),
-                            -random:NextNumber(30, 150),
-                            random:NextNumber(-110, 30)
-                        )
+                local shadows = {}
+                for _, child in ipairs(main:GetChildren()) do
+                    if child.ClassName == "UIShadow" then
+                        table.insert(shadows, child)
+                        SoftTween(child, UNLOAD_FADE, { Transparency = 1 })
                     end
                 end
-                clip.Visible = false
-
-                Tween(blade, UNLOAD_SNUFF, { Size = UDim2.fromOffset(2, 0) })
-                task.wait(UNLOAD_SNUFF.Time)
-                for _ = 1, 10 do
-                    local angle = random:NextNumber(0, math.pi * 2)
-                    local reach = random:NextNumber(18, 70)
-                    puff(endX, y + h / 2, math.cos(angle) * reach, math.sin(angle) * reach)
+                local glowImage = gui:FindFirstChild("MainShadow")
+                if glowImage and glowImage:IsA("ImageLabel") then
+                    local ghost = glowImage:Clone()
+                    glowImage:Destroy()
+                    ghost.Parent = gui
+                    Tween(ghost, TweenInfo.new(UNLOAD_LEAD + sweep * 0.7, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut), {
+                        ImageTransparency = 1,
+                    })
                 end
-                task.wait(0.6)
+
+                local function arrival(px: number): number
+                    return UNLOAD_LEAD + sweepTime((px + soft) / span) * sweep
+                end
+
+                local entries = collectText(main)
+                for _, entry in ipairs(entries) do
+                    local hit = arrival(entry.x + PAD)
+                    entry.start = math.max(hit - 0.42, 0)
+                    entry.span = 0.3
+                    entry.stop = hit + 0.4
+                end
+
+                local dust = newDust(gui, 5)
+                local stage, mask = nil, nil
+                local elapsed, textClock, budget, lastFront = 0, 0, 0, -soft
+
+                while true do
+                    local dt = RunService.Heartbeat:Wait()
+                    elapsed += math.min(dt, 1 / 30)
+
+                    textClock += dt
+                    if textClock >= TEXT_RATE then
+                        textClock = 0
+                        for _, entry in ipairs(entries) do
+                            if not entry.done and elapsed > entry.stop then
+                                entry.done = true
+                            end
+                        end
+                        stepText(entries, elapsed, random, true)
+                    end
+
+                    if elapsed >= UNLOAD_LEAD then
+                        if not stage then
+                            for _, shadow in ipairs(shadows) do
+                                pcall(function()
+                                    (shadow :: any).Transparency = 1
+                                end)
+                            end
+                            stage = Create("CanvasGroup", {
+                                Name = "UnloadStage",
+                                BackgroundTransparency = 1,
+                                BorderSizePixel = 0,
+                                Position = UDim2.fromOffset(x - PAD, y - PAD),
+                                Size = UDim2.fromOffset(stageW, h + PAD * 2),
+                                Parent = gui,
+                            })
+                            mask = Create("UIGradient", { Parent = stage })
+                            main.Parent = stage
+                            main.Position = UDim2.fromOffset(PAD, PAD)
+                        end
+
+                        local p = math.min((elapsed - UNLOAD_LEAD) / sweep, 1)
+                        local front = -soft + span * sweepEase(p)
+                        setMask(mask, front, soft, stageW, false)
+
+                        budget = math.min(budget + (front - lastFront) / span * total, 40)
+                        lastFront = front
+                        while budget >= 1 do
+                            budget -= 1
+                            local gx = x - PAD + front + random:NextNumber(-soft, soft) * 0.5
+                            if gx > x - 2 and gx < x + w + 2 then
+                                dust.emit(grain(random, palette, SCATTER, elapsed, random:NextNumber(0.7, 1.4),
+                                    gx, y + random:NextNumber(0, h),
+                                    -random:NextNumber(40, 210), random:NextNumber(-150, 20),
+                                    random:NextNumber(2, 5.5), random:NextNumber(0.55, 1), random:NextNumber(6, 20)))
+                            end
+                        end
+
+                        if p >= 1 and stage.Visible then
+                            stage.Visible = false
+                        end
+                    end
+
+                    dust.step(elapsed)
+                    if elapsed >= finishAt and (#dust.live == 0 or elapsed > finishAt + 1.5) then
+                        break
+                    end
+                end
             end)
             if not ok then
                 warn("[Nexo] unload animation failed: " .. tostring(err))
@@ -3773,6 +3974,7 @@ function Window:ExportConfig(name: string?): string
         name = name,
         saved = os.time(),
         flags = self:_serializeFlags(),
+        theme = self._configTheme ~= false and self:_themeData() or nil,
     })
 end
 
@@ -3802,7 +4004,9 @@ function Window:_applyConfigData(data): (number, number)
             end
         end
     end
-
+    if self._configTheme ~= false and type(data.nexo) == "number" and type(data.theme) == "table" then
+        self:_applyThemeData(data.theme)
+    end
     return applied, unknown
 end
 
@@ -4055,6 +4259,11 @@ function Window:_configSignature(): string
         end
         table.insert(parts, tostring(flag) .. "=" .. tostring(value) .. "|" .. tostring(entry.mode))
     end
+    if self._configTheme ~= false then
+        for key, value in pairs(self:_themeData()) do
+            table.insert(parts, "~" .. tostring(key) .. "=" .. tostring(value))
+        end
+    end
     table.sort(parts)
     return table.concat(parts, ";")
 end
@@ -4084,9 +4293,10 @@ function Window:SetAutoSave(enabled: boolean)
     end)
 end
 
-function Window:ExportTheme(): string
+function Window:_themeData(): {[string]: any}
+    local source = self._themeTarget or self._theme -- mid-transition: report where it is going
     local out = {}
-    for k, v in pairs(self._theme) do
+    for k, v in pairs(source) do
         if typeof(v) == "Color3" then
             out[k] = colorToHex(v)
         elseif type(v) == "number" then
@@ -4095,7 +4305,70 @@ function Window:ExportTheme(): string
     end
     out.Effect = self._effectName or "None"
     out.EffectDensity = self._effectDensity
-    return HttpService:JSONEncode(out)
+    if self._opacitySlider then
+        out.WindowOpacity = self._opacitySlider:Get()
+    end
+    local preset = self._presetDropdown and self._presetDropdown:Get()
+    if type(preset) == "string" then
+        out.Preset = preset
+    end
+    return out
+end
+
+function Window:ExportTheme(): string
+    return HttpService:JSONEncode(self:_themeData())
+end
+
+-- returns how many theme values were usable (0 = nothing applied)
+function Window:_applyThemeData(data: {[string]: any}): number
+    local current = self._themeTarget or self._theme
+    local target, count, changed = {}, 0, false
+
+    for key, value in pairs(data) do
+        local base = DefaultTheme[key]
+        if typeof(base) == "Color3" and type(value) == "string" then
+            local color = hexToColor(value)
+            if color then
+                target[key] = color
+                count += 1
+                local now = current[key]
+                if typeof(now) ~= "Color3" or colorToHex(now) ~= colorToHex(color) then
+                    changed = true
+                end
+            end
+        elseif type(base) == "number" and type(value) == "number" then
+            local number = math.clamp(value, 0, 1)
+            target[key] = number
+            count += 1
+            if type(current[key]) ~= "number" or math.abs(current[key] - number) > 0.0005 then
+                changed = true
+            end
+        end
+    end
+
+    if count == 0 then
+        return 0
+    end
+
+    if type(data.EffectDensity) == "number" and self.SetEffectDensity then
+        self:SetEffectDensity(data.EffectDensity)
+    end
+    if type(data.Effect) == "string" and self.SetBackgroundEffect then
+        self:SetBackgroundEffect(data.Effect)
+    end
+    if type(data.WindowOpacity) == "number" and self._opacitySlider then
+        self._opacitySlider:Set(data.WindowOpacity)
+    end
+
+    local preset = (type(data.Preset) == "string" and ThemePresets[data.Preset]) and data.Preset or nil
+    if changed then
+        self:_transitionTheme(target, function()
+            self:_syncThemeControls(preset)
+        end)
+    elseif preset and self._presetDropdown then
+        self._presetDropdown:Set(preset, true)
+    end
+    return count
 end
 
 function Window:ImportTheme(json: string): boolean
@@ -4106,38 +4379,10 @@ function Window:ImportTheme(json: string): boolean
         self:Notify({ Title = "Theme", Content = "Invalid theme JSON!", Type = "Error", Duration = 4 })
         return false
     end
-
-    local target = {}
-    local count = 0
-    for k, v in pairs(data) do
-        local base = DefaultTheme[k]
-        if typeof(base) == "Color3" and type(v) == "string" then
-            local color = hexToColor(v)
-            if color then
-                target[k] = color
-                count += 1
-            end
-        elseif type(base) == "number" and type(v) == "number" then
-            target[k] = math.clamp(v, 0, 1)
-            count += 1
-        end
-    end
-
-    if count == 0 then
+    if self:_applyThemeData(data) == 0 then
         self:Notify({ Title = "Theme", Content = "No usable theme values found.", Type = "Error", Duration = 4 })
         return false
     end
-
-    if type(data.EffectDensity) == "number" and self.SetEffectDensity then
-        self:SetEffectDensity(data.EffectDensity)
-    end
-    if type(data.Effect) == "string" and self.SetBackgroundEffect then
-        self:SetBackgroundEffect(data.Effect)
-    end
-
-    self:_transitionTheme(target, function()
-        self:_syncThemeControls(nil)
-    end)
     self:Notify({ Title = "Theme", Content = "Theme imported.", Type = "Success", Duration = 3 })
     return true
 end
@@ -4375,7 +4620,6 @@ local function BuildHolder(window, parent: Instance, theme, height: number, _wit
     return holder, bg
 end
 
--- baslik + aciklama. aciklama bossa baslik dikeyde ortalanir.
 local function BuildInfo(window, parent: Instance, theme, title: string, description: string?, rightInset: number?)
     local inset = 10 + (rightInset or 60)
 
@@ -5547,21 +5791,28 @@ function Category:AddSlider(config: {
     })
     window:_track(titleLabel, "TextColor3", "PrimaryText")
 
+    local valueField, setValueFocused = BuildField(window, holder, theme)
+    valueField.Name = "ValueField"
+    valueField.AnchorPoint = Vector2.new(1, 0)
+    valueField.Position = UDim2.new(1, -8, 0, 6)
+    valueField.Size = UDim2.fromOffset(52, 20)
+    valueField.ZIndex = 6
+    local valueStroke = valueField:FindFirstChildOfClass("UIStroke")
+
     local valueBox = Create("TextBox", {
         Name = "ValueText",
-        AnchorPoint = Vector2.new(1, 0),
         BackgroundTransparency = 1,
-        Position = UDim2.new(1, -10, 0, 8),
-        Size = UDim2.fromOffset(84, 16),
+        Size = UDim2.fromScale(1, 1),
         FontFace = Fonts.Mono,
         Text = "",
         TextColor3 = theme.SecondaryText,
-        TextSize = 12,
-        TextXAlignment = Enum.TextXAlignment.Right,
+        TextSize = 11,
         ClearTextOnFocus = false,
         ZIndex = 6,
-        Parent = holder,
+        Parent = valueField,
     })
+    valueBox:SetAttribute("NexoScramble", true)
+    window:AttachTooltip(valueField, "Click to type an exact value")
 
     local descriptionLabel = Create("TextLabel", {
         Name = "SliderDescription",
@@ -5658,6 +5909,11 @@ function Category:AddSlider(config: {
         local t = window._theme
         Tween(knob, FAST, { Size = UDim2.fromOffset(size, size) })
         Tween(valueBox, FAST, { TextColor3 = (dragging or editing) and t.PrimaryText or t.SecondaryText })
+        if valueStroke then
+            Tween(valueStroke, FAST, {
+                Transparency = editing and 0.45 or ((hovering or dragging) and 0.8 or 1),
+            })
+        end
         if knobGlow then
             (knobGlow :: any).Color = t.Accent
             Tween(knobGlow, FAST, { Transparency = dragging and 0.35 or (hovering and 0.7 or 1) })
@@ -5696,6 +5952,13 @@ function Category:AddSlider(config: {
         return string.format("%." .. tostring(precision) .. "f", numberValue)
     end
 
+    do
+        local longest = math.max(#formatNumber(minValue), #formatNumber(maxValue)) + (utf8.len(suffix) or #suffix)
+        local width = math.clamp(math.floor(longest * 6.7 + 0.5) + 16, 40, 96)
+        valueField.Size = UDim2.fromOffset(width, 20)
+        titleLabel.Size = UDim2.new(1, -(width + 26), 0, 16)
+    end
+
     local function updateVisual(animate: boolean)
         local alpha = math.clamp((value - minValue) / (maxValue - minValue), 0, 1)
         local info = animate and FAST or INSTANT
@@ -5720,12 +5983,20 @@ function Category:AddSlider(config: {
 
     valueBox.Focused:Connect(function()
         editing = true
+        setValueFocused(true)
         valueBox.Text = formatNumber(value)
         knobState()
+        task.defer(function()
+            if editing and valueBox:IsFocused() then
+                valueBox.SelectionStart = 1
+                valueBox.CursorPosition = #valueBox.Text + 1
+            end
+        end)
     end)
     valueBox.FocusLost:Connect(function()
         editing = false
-        local cleaned = string.gsub(valueBox.Text, "[^%d%.%-]", "")
+        setValueFocused(false)
+        local cleaned = string.gsub(string.gsub(valueBox.Text, ",", "."), "[^%d%.%-]", "")
         local typed = tonumber(cleaned)
         if typed then
             setValue(typed, false, true)
@@ -10452,7 +10723,7 @@ function Nexo.CreateWindow(config: {
         end,
     })
 
-    themeCat:AddSlider({
+    self_win._opacitySlider = themeCat:AddSlider({
         Title = "Window Opacity",
         Description = "Background opacity",
         Min = 20,
@@ -10558,6 +10829,7 @@ function Nexo.CreateWindow(config: {
 
         local configCat = settingsTab:AddCategory({ Title = "Configs", Icon = "save", Side = "Right" })
     local configMeta = self_win:_readMeta()
+    self_win._configTheme = configMeta.configTheme ~= false
 
     local configStatus = configCat:AddParagraph({ Title = "Status", Content = "" })
     local configNameInput
@@ -10733,6 +11005,16 @@ function Nexo.CreateWindow(config: {
     if configMeta.autosave == true then
         self_win:SetAutoSave(true)
     end
+
+    configCat:AddToggle({
+        Title = "Include Interface",
+        Description = "Theme, effect and opacity travel with configs",
+        Default = self_win._configTheme,
+        Callback = function(enabled)
+            self_win._configTheme = enabled
+            self_win:_writeMeta({ configTheme = enabled })
+        end,
+    })
 
     configCat:AddButton({
         Title = "Reset To Defaults",
