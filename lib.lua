@@ -46,10 +46,6 @@ local DRAG = TweenInfo.new(0.1, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
 local INSTANT = TweenInfo.new(0)
 local DIALOG_IN = TweenInfo.new(0.28, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
 local DIALOG_OUT = TweenInfo.new(0.16, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
-local WIN_IN = TweenInfo.new(0.36, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
-local WIN_OUT = TweenInfo.new(0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
-local WIN_FADE = TweenInfo.new(0.16, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
-local WIN_SCALE = 0.95
 
 local function Tween(instance: Instance, info: TweenInfo, props: {[string]: any})
     local tween = TweenService:Create(instance, info, props)
@@ -72,62 +68,191 @@ local CAT_HEADER = 36
 local CAT_CHROME = CAT_HEADER + 10
 local TOPBAR_H = 44
 
--- safely creates an instance and applies props, tolerating unsupported properties
 local ICON_MARK = "nexo-icon:"
 local ApplyIcon: (instance: Instance, image: string) -> ()
 
-local function Create(className: string, props: {[string]: any}?): Instance
-	local instance = Instance.new(className)
+local FIT_GEOMETRY = { "AnchorPoint", "Position", "Size", "LayoutOrder", "ZIndex" }
+local FIT_BACK = TweenInfo.new(0.35, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
 
-	if props then
-		local parent = props.Parent
+-- text that is too long for its box fades out at the edge instead of ending in
+-- dots, and slides across while the row is hovered so the rest can be read
+local function FitText(label: any, props: {[string]: any})
+    local clip: any = Instance.new("Frame")
+    clip.Name = label.Name
+    clip.BackgroundTransparency = 1
+    clip.BorderSizePixel = 0
+    clip.ClipsDescendants = true
+    clip.Visible = label.Visible
+    for _, key in ipairs(FIT_GEOMETRY) do
+        if props[key] ~= nil then
+            clip[key] = props[key]
+        end
+    end
+    label.AnchorPoint = Vector2.zero
+    label.Position = UDim2.new()
+    label.Size = UDim2.fromScale(1, 1)
+    label.AutomaticSize = Enum.AutomaticSize.X
+    label.Parent = clip
+    clip.Parent = props.Parent
 
-		for property, value in pairs(props) do
-            if property == "Image" and type(value) == "string" and string.sub(value, 1, #ICON_MARK) == ICON_MARK then
-                ApplyIcon(instance, value)
-            elseif property ~= "Parent" then
-				local success, err = pcall(function()
-					(instance :: any)[property] = value
-				end)
+    local fade: any = nil
+    local slide: any = nil
+    local token = 0
 
-				if not success then
-					warn(string.format(
-						"[Nexo] %s.%s couldn't apply: %s",
-						className,
-						property,
-						tostring(err)
-						))
-				end
-			end
-		end
+    local function overflow(): number
+        return label.AbsoluteSize.X - clip.AbsoluteSize.X
+    end
 
-		if parent ~= nil then
-			instance.Parent = parent
-		end
-	end
+    local function measure()
+        local room, width = clip.AbsoluteSize.X, label.AbsoluteSize.X
+        if room <= 0 or width - room <= 1 then
+            if fade then
+                fade.Enabled = false
+            end
+            if label.AnchorPoint.X ~= 0 then
+                token += 1
+                if slide then
+                    slide:Cancel()
+                end
+                label.AnchorPoint, label.Position = Vector2.zero, UDim2.new()
+            end
+            return
+        end
+        if not fade then
+            fade = Instance.new("UIGradient")
+            fade.Parent = label
+        end
+        local stop = math.min(room / width, 0.999)
+        fade.Transparency = NumberSequence.new({
+            NumberSequenceKeypoint.new(0, 0),
+            NumberSequenceKeypoint.new(math.max(stop - 20 / width, stop / 2), 0),
+            NumberSequenceKeypoint.new(stop, 1),
+            NumberSequenceKeypoint.new(1, 1),
+        })
+        fade.Enabled = label.AnchorPoint.X == 0
+    end
 
-	if instance:IsA("GuiButton") then
-		instance.AutoButtonColor = false
-		instance.Selectable = false
-	end
+    local host = props.Parent
+    if typeof(host) == "Instance" and host:IsA("GuiObject") then
+        host.MouseEnter:Connect(function()
+            token += 1
+            local mine = token
+            if overflow() <= 1 then
+                return
+            end
+            task.delay(0.45, function()
+                local over = overflow()
+                if mine ~= token or over <= 1 or not label.Parent then
+                    return
+                end
+                if fade then
+                    fade.Enabled = false
+                end
+                local pace = TweenInfo.new(math.clamp(over / 70, 0.6, 8), Enum.EasingStyle.Sine, Enum.EasingDirection.InOut)
+                slide = Tween(label, pace, { AnchorPoint = Vector2.new(1, 0), Position = UDim2.fromScale(1, 0) })
+            end)
+        end)
+        host.MouseLeave:Connect(function()
+            token += 1
+            local mine = token
+            if label.AnchorPoint.X == 0 then
+                return
+            end
+            slide = Tween(label, FIT_BACK, { AnchorPoint = Vector2.zero, Position = UDim2.new() })
+            slide.Completed:Once(function()
+                if mine == token then
+                    measure()
+                end
+            end)
+        end)
+    end
 
-	return instance
+    label:GetPropertyChangedSignal("AbsoluteSize"):Connect(measure)
+    clip:GetPropertyChangedSignal("AbsoluteSize"):Connect(measure)
+    label:GetPropertyChangedSignal("Visible"):Connect(function()
+        clip.Visible = label.Visible
+    end)
 end
 
--- 4 corner radius
+local ClassTraits: {[string]: number} = {}
+
+local function assign(instance: any, props: {[string]: any}, only: string?)
+    for property, value in pairs(props) do
+        if only == nil or property == only then
+            if property == "Image" and type(value) == "string" and string.sub(value, 1, #ICON_MARK) == ICON_MARK then
+                ApplyIcon(instance, value)
+            elseif property ~= "Parent" and property ~= "Fit" then
+                instance[property] = value
+            end
+        end
+    end
+end
+
+-- applies props and parents last; a property this client doesn't know only warns.
+-- Fit = true hands a text label to FitText
+local function Create(className: string, props: {[string]: any}?): Instance
+    local instance: any = Instance.new(className)
+    local traits = ClassTraits[className]
+    if not traits then
+        traits = (instance:IsA("GuiObject") and 1 or 0)
+            + (instance:IsA("GuiButton") and 2 or 0)
+            + ((instance:IsA("TextLabel") or instance:IsA("TextButton") or instance:IsA("TextBox")) and 4 or 0)
+        ClassTraits[className] = traits
+    end
+    if traits % 2 == 1 then
+        instance.BorderSizePixel = 0
+    end
+    if traits % 4 >= 2 then
+        instance.AutoButtonColor = false
+        instance.Selectable = false
+    end
+    if traits >= 4 then
+        instance.Text = ""
+    end
+    if not props then
+        return instance
+    end
+
+    if not pcall(assign, instance, props) then
+        for property in pairs(props) do
+            local ok, err = pcall(assign, instance, props, property)
+            if not ok then
+                warn(string.format("[Nexo] %s.%s couldn't apply: %s", className, property, tostring(err)))
+            end
+        end
+    end
+    if props.Fit then
+        FitText(instance, props)
+    elseif props.Parent then
+        instance.Parent = props.Parent
+    end
+    return instance
+end
+
+local function Pad(parent: Instance, top: number, right: number, bottom: number, left: number): Instance
+    return Create("UIPadding", {
+        PaddingTop = UDim.new(0, top),
+        PaddingRight = UDim.new(0, right),
+        PaddingBottom = UDim.new(0, bottom),
+        PaddingLeft = UDim.new(0, left),
+        Parent = parent,
+    })
+end
+
+-- one radius, or one per corner where the engine has them
 local function ApplyCorner(parent: Instance, radius: number, tl: number?, tr: number?, br: number?, bl: number?)
-	local corner = Create("UICorner", {
-		CornerRadius = UDim.new(0, radius),
-		Parent = parent,
-	})
-	pcall(function()
-		local c = corner :: any
-		c.TopLeftRadius = UDim.new(0, tl or radius)
-		c.TopRightRadius = UDim.new(0, tr or radius)
-		c.BottomRightRadius = UDim.new(0, br or radius)
-		c.BottomLeftRadius = UDim.new(0, bl or radius)
-	end)
-	return corner
+    local corner = Create("UICorner", {
+        CornerRadius = UDim.new(0, radius),
+        Parent = parent,
+    })
+    pcall(function()
+        local c = corner :: any
+        c.TopLeftRadius = UDim.new(0, tl or radius)
+        c.TopRightRadius = UDim.new(0, tr or radius)
+        c.BottomRightRadius = UDim.new(0, br or radius)
+        c.BottomLeftRadius = UDim.new(0, bl or radius)
+    end)
+    return corner
 end
 
 -- one gradient per object: darkens toward the end (depth) and/or fades alpha
@@ -200,20 +325,24 @@ local function ApplyShadow(parent: Instance, blur: number, offsetY: number?, tra
     })
 end
 
+-- three layers, the way an object throws them: a tight contact line, a key
+-- shadow that gives the direction, and a wide ambient one
 local function Elevate(parent: Instance, blur: number, offsetY: number?, transparency: number?): Instance?
-    AddShadow(parent, {
-        BlurRadius = UDim.new(0, 3),
-        Offset = UDim2.fromOffset(0, 1),
-        Transparency = 0.7,
-        Color = Color3.new(0, 0, 0),
-        ShowBehindParent = false,
-        ZIndex = -1,
-    })
-    local ambient = ApplyShadow(parent, blur, offsetY, transparency)
-    if ambient then
-        pcall(function() (ambient :: any).ZIndex = -2 end)
+    local drop = offsetY or 0
+    local alpha = transparency or 0.5
+    local function layer(radius: number, y: number, a: number, z: number): Instance?
+        return AddShadow(parent, {
+            BlurRadius = UDim.new(0, radius),
+            Offset = UDim2.fromOffset(0, y),
+            Transparency = a,
+            Color = Color3.new(0, 0, 0),
+            ShowBehindParent = false,
+            ZIndex = z,
+        })
     end
-    return ambient
+    layer(2, 1, 0.62, -1)
+    layer(math.max(blur * 0.35, 4), math.max(drop * 0.4, 2), math.min(alpha + 0.12, 0.9), -2)
+    return layer(blur, drop, alpha, -3)
 end
 
 local function Recess(parent: Instance, transparency: number?): Instance?
@@ -585,7 +714,6 @@ local function BuildSections(window, page: Instance)
             Name = name,
             Active = true,
             BackgroundTransparency = 1,
-            BorderSizePixel = 0,
             Position = UDim2.fromScale(xScale, 0),
             Size = UDim2.fromScale(0.5, 1),
             CanvasSize = UDim2.new(0, 0, 0, 0),
@@ -600,13 +728,7 @@ local function BuildSections(window, page: Instance)
             SortOrder = Enum.SortOrder.LayoutOrder,
             Parent = section,
         })
-        Create("UIPadding", {
-            PaddingTop = UDim.new(0, 4),
-            PaddingBottom = UDim.new(0, 8),
-            PaddingLeft = UDim.new(0, padLeft),
-            PaddingRight = UDim.new(0, padRight),
-            Parent = section,
-        })
+        Pad(section, 4, padRight, 8, padLeft)
         window:_addScroll(section)
         return section
     end
@@ -614,54 +736,75 @@ local function BuildSections(window, page: Instance)
     return column("Section1", 0, 8, 4), column("Section2", 0.5, 4, 8)
 end
 
--- smooth drag
-local function MakeDraggable(window, handle: GuiObject, target: GuiObject)
-    local dragging = false
-    local dragStart, startPos
+local function IsPress(input: InputObject): boolean
+    return input.UserInputType == Enum.UserInputType.MouseButton1
+        or input.UserInputType == Enum.UserInputType.Touch
+end
+
+-- one press, move, release cycle on a handle. nothing listens while the pointer is up
+local function Drag(handle: GuiObject, began: (input: InputObject) -> any, moved: (input: InputObject) -> (), ended: (() -> ())?)
+    local moveConn: RBXScriptConnection? = nil
+    local endConn: RBXScriptConnection? = nil
+
+    local function stop()
+        if not moveConn then
+            return
+        end
+        moveConn:Disconnect()
+        if endConn then
+            endConn:Disconnect()
+        end
+        moveConn, endConn = nil, nil
+        if ended then
+            ended()
+        end
+    end
 
     handle.InputBegan:Connect(function(input)
-        if (window._maximized or window._maxAnimating) and target == window.Main then
+        if moveConn or not IsPress(input) or began(input) == false then
             return
         end
-        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-            dragging = true
-            dragStart = input.Position
-            startPos = target.Position
-        end
-    end)
-
-    window:_connect(UserInputService.InputChanged, function(input)
-        if not dragging then
-            return
-        end
-        if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
-            local delta = input.Position - dragStart
-            local goal = UDim2.new(
-                startPos.X.Scale, startPos.X.Offset + delta.X,
-                startPos.Y.Scale, startPos.Y.Offset + delta.Y
-            )
-            if window._keepInside and window.ScreenGui then
-                local view = window.ScreenGui.AbsoluteSize
-                local size = target.AbsoluteSize
-                local anchor = target.AnchorPoint
-                local absX = goal.X.Scale * view.X + goal.X.Offset
-                local absY = goal.Y.Scale * view.Y + goal.Y.Offset
-                local minX, minY = anchor.X * size.X, anchor.Y * size.Y
-                local clampedX = math.clamp(absX, minX, minX + math.max(view.X - size.X, 0))
-                local clampedY = math.clamp(absY, minY, minY + math.max(view.Y - size.Y, 0))
-                goal = UDim2.new(
-                    goal.X.Scale, goal.X.Offset + (clampedX - absX),
-                    goal.Y.Scale, goal.Y.Offset + (clampedY - absY)
-                )
+        local touch = input.UserInputType == Enum.UserInputType.Touch
+        moveConn = UserInputService.InputChanged:Connect(function(change)
+            if change == input or (not touch and change.UserInputType == Enum.UserInputType.MouseMovement) then
+                moved(change)
             end
-            Tween(target, DRAG, { Position = goal })
-        end
+        end)
+        endConn = UserInputService.InputEnded:Connect(function(finish)
+            if finish == input or (not touch and finish.UserInputType == Enum.UserInputType.MouseButton1) then
+                stop()
+            end
+        end)
     end)
+    handle.Destroying:Connect(stop)
+    return stop
+end
 
-    window:_connect(UserInputService.InputEnded, function(input)
-        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-            dragging = false
+local function MakeDraggable(window, handle: GuiObject, target: GuiObject)
+    local origin, start
+
+    Drag(handle, function(input)
+        if (window._maximized or window._maxAnimating) and target == window.Main then
+            return false
         end
+        origin, start = input.Position, target.Position
+        return true
+    end, function(input)
+        local delta = input.Position - origin
+        local goal = UDim2.new(start.X.Scale, start.X.Offset + delta.X, start.Y.Scale, start.Y.Offset + delta.Y)
+        if window._keepInside and window.ScreenGui then
+            local view = window.ScreenGui.AbsoluteSize
+            local size = target.AbsoluteSize
+            local anchor = target.AnchorPoint
+            local absX = goal.X.Scale * view.X + goal.X.Offset
+            local absY = goal.Y.Scale * view.Y + goal.Y.Offset
+            local minX, minY = anchor.X * size.X, anchor.Y * size.Y
+            goal = UDim2.new(
+                goal.X.Scale, goal.X.Offset + math.clamp(absX, minX, minX + math.max(view.X - size.X, 0)) - absX,
+                goal.Y.Scale, goal.Y.Offset + math.clamp(absY, minY, minY + math.max(view.Y - size.Y, 0)) - absY
+            )
+        end
+        Tween(target, DRAG, { Position = goal })
     end)
 end
 
@@ -670,7 +813,6 @@ local function MakeGlassButton(window, parent: Instance, image: string, centerOf
         AnchorPoint = Vector2.new(0.5, 0.5),
         BackgroundColor3 = window._theme.HoverColor,
         BackgroundTransparency = 0.94,
-        BorderSizePixel = 0,
         Position = UDim2.new(1, centerOffsetX, 0.5, 0),
         Size = UDim2.fromOffset(28, 28),
         Image = "",
@@ -748,89 +890,202 @@ end
 local Category = {}
 Category.__index = Category
 
-function Category:_register(api: any)
+-- every component ends here: flags, search, OnChanged, DependsOn
+function Category:_register(api: any, config: {[string]: any}?)
+    local window = self._window
+    local holder = api._holder
+    local cfg = config or {}
+    local listeners, dependents = {}, {}
+    local booting = true
+
     local function refreshSearch()
-        local w = self._window
-        if w and not w._unloaded and w._searchInput and w._searchInput.Text ~= "" then
-            w:_runSearch()
+        if not window._unloaded and window._searchInput and window._searchInput.Text ~= "" then
+            window:_runSearch()
         end
     end
-    self._components = self._components or {}
 
+    self._components = self._components or {}
     api._category = self
-    api._window = self._window
-    api._userVisible = api._holder == nil or api._holder.Visible
+    api._window = window
+    api._dependents = dependents
+    api._wanted = holder == nil or holder.Visible
+    api._userVisible = api._wanted
+    api._flag = api._flag or cfg.Flag
+    api._searchDescription = api._searchDescription or cfg.Description or ""
 
     if api._flag then
-        local flags = self._window._flags or {}
-        self._window._flags = flags
+        local flags = window._flags or {}
+        window._flags = flags
         if flags[api._flag] then
             warn("[Nexo] duplicate flag:", api._flag)
         end
         flags[api._flag] = api
-
         if api.Get then
-            local ok, value = pcall(function() return api:Get() end)
+            local ok, value = pcall(api.Get, api)
             if ok then
                 api._defaultValue = value
             end
         end
     end
 
-    local originalSetVisible = api.SetVisible
-    if originalSetVisible then
-        api.SetVisible = function(object: any, visible: boolean)
-            api._userVisible = visible
-            originalSetVisible(object, visible)
-
-            refreshSearch()
+    -- whatever hangs off this value hears about every change, silent ones included
+    local function changed()
+        for _, sync in ipairs(dependents) do
+            sync()
         end
     end
 
-    local originalSetTitle = api.SetTitle
-    if originalSetTitle then
-        api.SetTitle = function(object: any, text: string)
-            api._searchTitle = text
-            originalSetTitle(object, text)
+    local callback = cfg.Callback
+    cfg.Callback = function(...)
+        changed()
+        for _, listener in ipairs(listeners) do
+            task.spawn(listener, ...)
+        end
+        if callback then
+            callback(...)
+        end
+    end
+    if callback and not api.Get and not cfg.Confirm then
+        api._run = cfg.Callback -- a plain button, search can fire it directly
+    end
 
-            refreshSearch()
+    function api:OnChanged(listener: (...any) -> ())
+        table.insert(listeners, listener)
+        return function()
+            local index = table.find(listeners, listener)
+            if index then
+                table.remove(listeners, index)
+            end
         end
     end
 
-    local originalSetDescription = api.SetDescription
-    if originalSetDescription then
-        api.SetDescription = function(object: any, text: string)
-            api._searchDescription = text
-            originalSetDescription(object, text)
-
-            refreshSearch()
+    local set = api.Set
+    if set then
+        api.Set = function(...)
+            set(...)
+            changed()
         end
     end
 
-    local originalDestroy = api.Destroy
-    if originalDestroy then
-        api.Destroy = function(object: any)
-            for index, component in ipairs(self._components) do
-                if component == api then
-                    table.remove(self._components, index)
-                    break
+    local setVisible = api.SetVisible
+    local function show()
+        local visible = api._wanted and api._depOK ~= false
+        if visible == api._userVisible then
+            return
+        end
+        api._userVisible = visible
+        if not booting then
+            self._animateUntil = os.clock() + 0.1 -- the card follows with a tween
+        end
+        if setVisible then
+            setVisible(api, visible)
+        elseif holder then
+            holder.Visible = visible
+        end
+        changed()
+        refreshSearch()
+    end
+    api.SetVisible = function(_, visible: boolean)
+        api._wanted = visible == true
+        show()
+    end
+
+    -- DependsOn = other | "flag" | { other, value }: shown only while the other one is on
+    -- (or equals / contains value), and hidden together with it
+    local rule = cfg.DependsOn
+    if rule ~= nil then
+        local source, want = rule, nil
+        if type(rule) == "table" and rule.Get == nil then
+            source, want = rule[1], rule[2]
+        end
+        if type(source) == "string" then
+            source = window._flags and window._flags[source]
+        end
+        if type(source) == "table" and source.Get and source._dependents then
+            local function sync()
+                local ok, value = pcall(source.Get, source)
+                local met = ok and source._userVisible ~= false
+                if met and want ~= nil then
+                    if type(value) == "table" then
+                        met = table.find(value, want) ~= nil
+                    else
+                        met = value == want
+                    end
+                elseif met and type(value) == "table" then
+                    met = next(value) ~= nil
+                elseif met then
+                    met = value ~= nil and value ~= false
+                end
+                if met ~= api._depOK then
+                    api._depOK = met
+                    show()
                 end
             end
-
-            if api._flag and self._window._flags then
-                self._window._flags[api._flag] = nil
+            table.insert(source._dependents, sync)
+            api._unlink = function()
+                local index = table.find(source._dependents, sync)
+                if index then
+                    table.remove(source._dependents, index)
+                end
             end
-
-            originalDestroy(object)
-
-            refreshSearch()
+            sync()
+        else
+            warn("[Nexo] DependsOn has nothing to follow:", tostring(api._searchTitle))
         end
+    end
+
+    for method, field in pairs({ SetTitle = "_searchTitle", SetDescription = "_searchDescription" }) do
+        local original = api[method]
+        if original then
+            api[method] = function(object, text: string)
+                api[field] = text
+                original(object, text)
+                refreshSearch()
+            end
+        end
+    end
+
+    local destroy = api.Destroy
+    api.Destroy = function(object)
+        local index = table.find(self._components, api)
+        if index then
+            table.remove(self._components, index)
+        end
+        if api._flag and window._flags and window._flags[api._flag] == api then
+            window._flags[api._flag] = nil
+        end
+        if cfg.Group then
+            local group = window:_getToggleGroup(cfg.Group)
+            local slot = table.find(group, api)
+            if slot then
+                table.remove(group, slot)
+            end
+        end
+        if api._unlink then
+            api._unlink()
+        end
+        table.clear(listeners)
+        table.clear(dependents)
+        if destroy then
+            destroy(object)
+        elseif holder then
+            holder:Destroy()
+        end
+        refreshSearch()
+    end
+
+    if cfg.Tooltip and holder then
+        window:AttachTooltip(holder:FindFirstChild("TopBar") or holder, cfg.Tooltip)
+    end
+    if cfg.Visible == false then
+        api:SetVisible(false)
     end
 
     table.insert(self._components, api)
-
-    task.defer(refreshSearch)
-
+    booting = false
+    if window._searchInput and window._searchInput.Text ~= "" then
+        task.defer(refreshSearch)
+    end
     return api
 end
 
@@ -858,7 +1113,6 @@ function Category:_recalcHeight(animate: boolean?)
         self.Root.Size = target
     end
 end
-
 
 function Category:SetTitle(text: string)
     self.Title.Text = text
@@ -916,7 +1170,6 @@ local function FloatGhost(window, slot: Frame)
         Name = "Ghost",
         BackgroundColor3 = accent,
         BackgroundTransparency = 1,
-        BorderSizePixel = 0,
         Size = UDim2.fromScale(1, 1),
         Parent = slot,
     })
@@ -1139,7 +1392,6 @@ function Category:Detach()
     local slot = Create("Frame", {
         Name = "DetachedSlot",
         BackgroundTransparency = 1,
-        BorderSizePixel = 0,
         LayoutOrder = root.LayoutOrder,
         Size = UDim2.new(1, 0, 0, slotH),
         Parent = column,
@@ -1153,7 +1405,6 @@ function Category:Detach()
     local panel = Create("Frame", {
         Name = "FloatPanel",
         BackgroundTransparency = 1,
-        BorderSizePixel = 0,
         Position = UDim2.fromOffset(startPos.X, startPos.Y),
         Size = UDim2.fromOffset(startW, 0),
         Parent = gui,
@@ -1397,14 +1648,27 @@ end
 
 function Category:Destroy()
     local window = self._window
+
+    -- components own input connections and keybind entries, they go first
+    for _, component in ipairs(table.clone(self._components)) do
+        if component.Destroy then
+            pcall(component.Destroy, component)
+        end
+    end
     if self._floatSizeConn then
         self._floatSizeConn:Disconnect()
         self._floatSizeConn = nil
     end
-    local index = window._floats and table.find(window._floats, self)
-    if index then
-        table.remove(window._floats, index)
+    if window._floatDrag and window._floatDrag.cat == self then
+        window._floatDrag = nil
     end
+    for _, list in ipairs({ window._floats or {}, self._tab._categories }) do
+        local index = table.find(list, self)
+        if index then
+            table.remove(list, index)
+        end
+    end
+
     self.Root:Destroy()
     if self._slot then
         self._slot:Destroy()
@@ -1427,7 +1691,7 @@ function Tab:AddCategory(config: {
     Collapsed: boolean?,
     Locked: boolean?,
     })
-    config = config or {}
+    config = table.clone(config or {})
     local window = self._window
     local theme = window._theme
     local side = config.Side == "Right" and self.Section2 or self.Section1
@@ -1445,7 +1709,6 @@ function Tab:AddCategory(config: {
         LayoutOrder = #self._categories + 1,
         BackgroundColor3 = theme.CategoryBackground,
         BackgroundTransparency = 0.2,
-        BorderSizePixel = 0,
         ClipsDescendants = true,
         Size = UDim2.new(1, 0, 0, CAT_HEADER),
         Parent = side,
@@ -1461,7 +1724,6 @@ function Tab:AddCategory(config: {
     local header = Create("Frame", {
         Name = "TopBar",
         BackgroundTransparency = 1,
-        BorderSizePixel = 0,
         Size = UDim2.new(1, 0, 0, CAT_HEADER),
         Parent = root,
     })
@@ -1495,7 +1757,7 @@ function Tab:AddCategory(config: {
         TextColor3 = theme.TitleText,
         TextSize = 13,
         TextXAlignment = Enum.TextXAlignment.Left,
-        TextTruncate = Enum.TextTruncate.AtEnd,
+        Fit = true,
         RichText = true,
         Parent = header,
     })
@@ -1504,7 +1766,6 @@ function Tab:AddCategory(config: {
     local headerButton = Create("TextButton", {
         Name = "HeaderButton",
         BackgroundTransparency = 1,
-        Text = "",
         Size = UDim2.fromScale(1, 1),
         ZIndex = 1,
         Parent = header,
@@ -1540,7 +1801,6 @@ function Tab:AddCategory(config: {
         Name = "Divider",
         BackgroundColor3 = theme.Stroke,
         BackgroundTransparency = 0.93,
-        BorderSizePixel = 0,
         Position = UDim2.new(0, 12, 0, CAT_HEADER - 1),
         Size = UDim2.new(1, -24, 0, 1),
         Parent = root,
@@ -1550,7 +1810,6 @@ function Tab:AddCategory(config: {
     local containerHolder = Create("Frame", {
         Name = "ContainerHolder",
         BackgroundTransparency = 1,
-        BorderSizePixel = 0,
         ClipsDescendants = true,
         Position = UDim2.fromOffset(0, CAT_HEADER),
         Size = UDim2.new(1, 0, 1, -CAT_HEADER),
@@ -1560,28 +1819,21 @@ function Tab:AddCategory(config: {
     local containerInner = Create("Frame", {
         Name = "Container",
         BackgroundTransparency = 1,
-        BorderSizePixel = 0,
         Size = UDim2.fromScale(1, 1),
         Parent = containerHolder,
     })
-    Create("UIPadding", {
-        PaddingTop = UDim.new(0, 3),
-        PaddingBottom = UDim.new(0, 5),
-        PaddingLeft = UDim.new(0, 5),
-        PaddingRight = UDim.new(0, 5),
-        Parent = containerInner,
-    })
+    Pad(containerInner, 3, 5, 5, 5)
 
     local scroll = Create("ScrollingFrame", {
         Name = "ContainerScroll",
         Active = true,
         BackgroundTransparency = 1,
-        BorderSizePixel = 0,
         Size = UDim2.fromScale(1, 1),
         CanvasSize = UDim2.new(0, 0, 0, 0),
         AutomaticCanvasSize = Enum.AutomaticSize.Y,
         ScrollBarThickness = 0,
         ScrollingDirection = Enum.ScrollingDirection.Y,
+        ScrollingEnabled = false, -- only a popped out card scrolls on its own
         Parent = containerInner,
     })
     local listLayout = Create("UIListLayout", {
@@ -1589,13 +1841,7 @@ function Tab:AddCategory(config: {
         SortOrder = Enum.SortOrder.LayoutOrder,
         Parent = scroll,
     })
-    Create("UIPadding", {
-        PaddingTop = UDim.new(0, 1),
-        PaddingBottom = UDim.new(0, 1),
-        PaddingLeft = UDim.new(0, 1),
-        PaddingRight = UDim.new(0, 1),
-        Parent = scroll,
-    })
+    Pad(scroll, 1, 1, 1, 1)
 
     cat.Root = root
     cat.Title = title
@@ -1613,8 +1859,9 @@ function Tab:AddCategory(config: {
         local visible = image ~= ""
         ApplyIcon(icon, image)
         icon.Visible = visible
-        title.Position = UDim2.new(0, visible and 35 or 12, 0.5, 0)
-        title.Size = UDim2.new(1, -(visible and 100 or 77), 1, 0)
+        local box: any = title.Parent
+        box.Position = UDim2.new(0, visible and 35 or 12, 0.5, 0)
+        box.Size = UDim2.new(1, -(visible and 100 or 77), 1, 0)
     end
 
     local function syncDetachIcon()
@@ -1690,7 +1937,7 @@ function Tab:AddCategory(config: {
     end)
 
     listLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
-        cat:_recalcHeight(false)
+        cat:_recalcHeight(os.clock() < (cat._animateUntil or 0))
     end)
 
     cat:SetCollapsed(config.Collapsed or false, false)
@@ -1705,18 +1952,18 @@ local Window = {}
 Window.__index = Window
 
 local function NormalizeSearchText(value: any): string
-	local text = tostring(value or "")
+    local text = tostring(value or "")
 
-	text = string.gsub(text, "<[^>]->", "")
-	return string.lower(text)
+    text = string.gsub(text, "<[^>]->", "")
+    return string.lower(text)
 end
 
 function Window:_getSearchTarget()
-	if self._settingsOpen then
-		return self._settingsTab
-	end
+    if self._settingsOpen then
+        return self._settingsTab
+    end
 
-	return self._activeTab
+    return self._activeTab
 end
 
 function Window:_runSearch()
@@ -1793,7 +2040,7 @@ function Window:_collectSearchResults(query: string, currentTab: any)
         return results
     end
 
-    -- aktif tab en ustte, sonra digerleri, en son settings
+    -- current tab first, then the rest, settings last
     local tabs = {}
     if currentTab then
         table.insert(tabs, currentTab)
@@ -1920,11 +2167,9 @@ function Window:_refreshSearchResults(query: string, currentTab: any): number
             Name = "Result",
             BackgroundColor3 = theme.HoverColor,
             BackgroundTransparency = 1,
-            BorderSizePixel = 0,
             ClipsDescendants = true,
             LayoutOrder = index,
             Size = UDim2.new(1, 0, 0, 40),
-            Text = "",
             Parent = list,
         })
         ApplyCorner(row, 7)
@@ -1933,7 +2178,6 @@ function Window:_refreshSearchResults(query: string, currentTab: any): number
             Name = "Marker",
             AnchorPoint = Vector2.new(0, 0.5),
             BackgroundColor3 = theme.Accent,
-            BorderSizePixel = 0,
             Position = UDim2.new(0, 0, 0.5, 0),
             Size = UDim2.fromOffset(3, 0),
             Parent = row,
@@ -1951,7 +2195,7 @@ function Window:_refreshSearchResults(query: string, currentTab: any): number
             TextColor3 = theme.PrimaryText,
             TextSize = 13,
             TextXAlignment = Enum.TextXAlignment.Left,
-            TextTruncate = Enum.TextTruncate.AtEnd,
+            Fit = true,
             Parent = row,
         })
         Create("TextLabel", {
@@ -1964,7 +2208,7 @@ function Window:_refreshSearchResults(query: string, currentTab: any): number
             TextColor3 = theme.SecondaryText,
             TextSize = 11,
             TextXAlignment = Enum.TextXAlignment.Left,
-            TextTruncate = Enum.TextTruncate.AtEnd,
+            Fit = true,
             Parent = row,
         })
 
@@ -2011,9 +2255,87 @@ function Window:_refreshSearchResults(query: string, currentTab: any): number
         row.MouseButton1Click:Connect(function()
             self:_reveal(result)
         end)
+
+        -- toggles and plain buttons work straight from the list, the row still jumps there
+        local component = result.component
+        local quick: any = nil
+        if component and component._configKind == "toggle" then
+            quick = Create("TextButton", {
+                Name = "Switch",
+                AnchorPoint = Vector2.new(1, 0.5),
+                BackgroundColor3 = theme.Stroke,
+                Position = UDim2.new(1, -10, 0.5, 0),
+                Size = UDim2.fromOffset(26, 14),
+                ZIndex = 3,
+                Parent = row,
+            })
+            ApplyCorner(quick, 999)
+            local dot = Create("Frame", {
+                Name = "Knob",
+                AnchorPoint = Vector2.new(0, 0.5),
+                Size = UDim2.fromOffset(10, 10),
+                Parent = quick,
+            })
+            ApplyCorner(dot, 999)
+
+            local function paint(info: TweenInfo)
+                local t, on = self._theme, component:Get() == true
+                Tween(quick, info, {
+                    BackgroundColor3 = on and t.Accent or t.Stroke,
+                    BackgroundTransparency = on and 0 or 0.88,
+                })
+                Tween(dot, info, {
+                    AnchorPoint = Vector2.new(on and 1 or 0, 0.5),
+                    Position = on and UDim2.new(1, -2, 0.5, 0) or UDim2.new(0, 2, 0.5, 0),
+                    BackgroundColor3 = on and t.ToggleKnobActive or t.ToggleKnob,
+                })
+            end
+            paint(INSTANT)
+            -- follows the real toggle, whoever flips it
+            row.Destroying:Connect(component:OnChanged(function()
+                if quick.Parent then
+                    paint(MEDIUM)
+                end
+            end))
+            quick.MouseButton1Click:Connect(function()
+                component:Set(not component:Get())
+            end)
+        elseif component and component._run then
+            quick = Create("TextButton", {
+                Name = "Run",
+                AnchorPoint = Vector2.new(1, 0.5),
+                BackgroundColor3 = theme.Accent,
+                BackgroundTransparency = 0.86,
+                Position = UDim2.new(1, -8, 0.5, 0),
+                Size = UDim2.fromOffset(36, 20),
+                FontFace = Fonts.Medium,
+                Text = "Run",
+                TextColor3 = theme.Accent,
+                TextSize = 11,
+                ZIndex = 3,
+                Parent = row,
+            })
+            ApplyCorner(quick, 6)
+            quick.MouseEnter:Connect(function()
+                Tween(quick, FAST, { BackgroundTransparency = 0.74 })
+            end)
+            quick.MouseLeave:Connect(function()
+                Tween(quick, FAST, { BackgroundTransparency = 0.86 })
+            end)
+            quick.MouseButton1Click:Connect(function()
+                task.spawn(component._run)
+                quick.BackgroundTransparency = 0.45
+                Tween(quick, SLOW, { BackgroundTransparency = 0.74 })
+            end)
+        end
+        arrow.Visible = quick == nil
     end
 
-    list.CanvasPosition = Vector2.new(0, 0)
+    -- the list is rebuilt whenever a component changes, only a new query sends it back up
+    if query ~= self._resultsQuery then
+        self._resultsQuery = query
+        list.CanvasPosition = Vector2.new(0, 0)
+    end
     self:_syncSearchPanel()
     return others
 end
@@ -2036,7 +2358,6 @@ function Window:_highlight(target: GuiObject)
         Name = "SearchPulse",
         BackgroundColor3 = accent,
         BackgroundTransparency = 1,
-        BorderSizePixel = 0,
         Position = UDim2.fromOffset(1, 1),
         Size = UDim2.new(1, -2, 1, -2),
         ZIndex = 40,
@@ -2112,35 +2433,35 @@ function Window:_reveal(result)
     end)
 end
 
-function Window:_track(
-	instance: Instance,
-	property: string,
-	themeKey: string
-)
-	self._themed = self._themed or {}
-
-	table.insert(self._themed, {
-		inst = instance,
-		prop = property,
-		key = themeKey,
-	})
-
-	return instance
+function Window:_track(instance: Instance, property: string, themeKey: string)
+    table.insert(self._themed, { inst = instance, prop = property, key = themeKey })
+    return instance
 end
 
-function Window:_trackGradient(
-	gradient: UIGradient,
-	firstKey: string,
-	secondKey: string
-)
-	self._themed = self._themed or {}
+function Window:_onThemeChanged(inst: Instance, fn: () -> ())
+    self._themeRefreshers = self._themeRefreshers or {}
+    table.insert(self._themeRefreshers, { inst = inst, fn = fn })
+    return inst
+end
 
-	table.insert(self._themed, {
-		inst = gradient,
-		gradientKeys = { firstKey, secondKey },
-	})
+function Window:_trackAccent(inst: Instance, apply: (color: Color3) -> ())
+    self._accentObjects = self._accentObjects or {}
+    table.insert(self._accentObjects, { inst = inst, apply = apply })
+    pcall(apply, self._theme.Accent)
+    return inst
+end
 
-	return gradient
+-- calls fn for every entry whose instance is still in the tree and drops the rest.
+-- walks backwards, so anything registered from inside fn survives
+local function sweepLive(list, fn)
+    for index = #list, 1, -1 do
+        local entry = list[index]
+        if entry.inst.Parent then
+            pcall(fn, entry)
+        else
+            table.remove(list, index)
+        end
+    end
 end
 
 function Window:_queueTheme()
@@ -2157,86 +2478,25 @@ function Window:_queueTheme()
 end
 
 function Window:ApplyTheme()
-    if not self._themed then
-        return
-    end
-
-    local validEntries = {}
-
-    for _, entry in ipairs(self._themed) do
-        local instance = entry.inst
-
-        if instance and instance.Parent then
-            local success, err = pcall(function()
-                if entry.gradientKeys then
-                    local first = self._theme[entry.gradientKeys[1]]
-                    local second = self._theme[entry.gradientKeys[2]]
-
-                    if typeof(first) == "Color3"
-                        and typeof(second) == "Color3" then
-                        (instance :: UIGradient).Color = ColorSequence.new({
-                            ColorSequenceKeypoint.new(0, first),
-                            ColorSequenceKeypoint.new(1, second),
-                        })
-                    end
-                else
-                    local value = self._theme[entry.key]
-
-                    if value ~= nil then
-                        (instance :: any)[entry.prop] = value
-                    end
-                end
-            end)
-
-            if not success then
-                warn("[Nexo] Theme apply error:", err)
-            end
-
-            table.insert(validEntries, entry)
+    local theme = self._theme
+    sweepLive(self._themed, function(entry)
+        local value = theme[entry.key]
+        if value ~= nil then
+            entry.inst[entry.prop] = value
         end
-    end
-
-    self._themed = validEntries
-
-    if self._themeRefreshers then
-        local alive = {}
-        for _, r in ipairs(self._themeRefreshers) do
-            if r.inst and r.inst.Parent then
-                pcall(r.fn)
-                table.insert(alive, r)
-            end
-        end
-        self._themeRefreshers = alive
-    end
-end
-
-function Window:_onThemeChanged(inst: Instance, fn: () -> ())
-    self._themeRefreshers = self._themeRefreshers or {}
-    table.insert(self._themeRefreshers, { inst = inst, fn = fn })
-    return inst
+    end)
+    sweepLive(self._themeRefreshers or {}, function(entry)
+        entry.fn()
+    end)
 end
 
 function Window:SetAccent(color: Color3)
     self._theme.Accent = color
-
-    local alive = {}
-    for _, entry in ipairs(self._accentObjects or {}) do
-        if entry.inst and entry.inst.Parent then
-            pcall(entry.apply, color)
-            table.insert(alive, entry)
-        end
-    end
-    self._accentObjects = alive
-
+    sweepLive(self._accentObjects or {}, function(entry)
+        entry.apply(color)
+    end)
     self:_queueTheme()
     self:_updateNav()
-end
-
-function Window:_trackAccent(inst: Instance, apply: (color: Color3) -> ())
-	self._accentObjects = self._accentObjects or {}
-	table.insert(self._accentObjects, { inst = inst, apply = apply })
-	pcall(apply, self._theme.Accent)
-	return inst
 end
 
 local function rgb(r, g, b)
@@ -2371,6 +2631,21 @@ function Window:_transitionTheme(target: {[string]: any}, onDone: (() -> ())?)
             to[key] = value
         end
     end
+    -- nothing to cross-fade while the window is hidden or still assembling
+    if self._loading or not self._shown then
+        local theme = self._theme
+        for key, value in pairs(to) do
+            theme[key] = value
+        end
+        self._themeTarget = nil
+        self:SetAccent(theme.Accent)
+        self:ApplyTheme()
+        if onDone then
+            onDone()
+        end
+        return
+    end
+
     self._themeTarget = to
     task.spawn(function()
         local started = os.clock()
@@ -2443,78 +2718,87 @@ function Window:_moveIndicator(animate: boolean?)
     if not pill then
         return
     end
-    local stroke, bar, glow = self._navPillStroke, self._navBar, self._navPillGlow
-    local accent = self._theme.Accent
-
+    local stroke, bar = self._navPillStroke, self._navBar
+    local glow, barGlow = self._navPillGlow, self._navBarGlow
     local tab = (not self._settingsOpen) and self._activeTab or nil
+
     if not tab then
+        if self._pillShown then
+            Tween(pill, FAST, { BackgroundTransparency = 1 })
+            Tween(stroke, FAST, { Transparency = 1 })
+            Tween(bar, FAST, { BackgroundTransparency = 1 })
+            SoftTween(glow, FAST, { Transparency = 1 })
+            SoftTween(barGlow, FAST, { Transparency = 1 })
+        end
         self._pillShown = false
         self._pillKey = nil
         self._pillToken = (self._pillToken or 0) + 1
-        Tween(pill, FAST, { BackgroundTransparency = 1 })
-        if stroke then Tween(stroke, FAST, { Transparency = 1 }) end
-        if bar then Tween(bar, FAST, { BackgroundTransparency = 1 }) end
-        SoftTween(glow, FAST, { Transparency = 1 })
         return
     end
 
+    local accent = self._theme.Accent
     local side = self._navSide or "Top"
-    local horizontal = self._navHorizontal ~= false
     local scale = math.max(self._scale and self._scale.Scale or 1, 0.01)
     local button = tab._navContainer
     local offset = (button.AbsolutePosition - self._navContainer.AbsolutePosition) / scale
     local size = button.AbsoluteSize / scale
+    local x, y = math.floor(offset.X + 0.5), math.floor(offset.Y + 0.5)
+    local w, h = math.max(math.floor(size.X + 0.5), 0), math.max(math.floor(size.Y + 0.5), 0)
 
-    local x = math.floor(offset.X + 0.5)
-    local y = math.floor(offset.Y + 0.5)
-    local w = math.max(math.floor(size.X + 0.5), 0)
-    local h = math.max(math.floor(size.Y + 0.5), 0)
-
-    pill.BackgroundColor3 = accent
-    Tween(pill, FAST, { BackgroundTransparency = 0.84 })
-    if stroke then
-        stroke.Color = accent
-        Tween(stroke, FAST, { Transparency = 0.55 })
-    end
-    if glow then
-        pcall(function()
-            (glow :: any).Color = accent
-        end)
-        SoftTween(glow, FAST, { Transparency = 0.7 })
-    end
-    if bar then
-        bar.BackgroundColor3 = accent
-        if horizontal then
-            local bottom = side ~= "Bottom"
-            bar.AnchorPoint = Vector2.new(0.5, bottom and 1 or 0)
-            bar.Position = UDim2.new(0.5, 0, bottom and 1 or 0, 0)
-            bar.Size = UDim2.fromOffset(16, 2)
-        else
-            local left = side ~= "Right"
-            bar.AnchorPoint = Vector2.new(left and 0 or 1, 0.5)
-            bar.Position = UDim2.new(left and 0 or 1, 0, 0.5, 0)
-            bar.Size = UDim2.fromOffset(3, 14)
-        end
-        Tween(bar, FAST, { BackgroundTransparency = 0 })
-    end
-
+    -- runs on every hover and layout pass, most of them change nothing
     local key = string.format("%d,%d,%d,%d,%s", x, y, w, h, side)
-    if key == self._pillKey and self._pillShown then
+    local moved = key ~= self._pillKey
+    if not moved and accent == self._pillAccent then
+        return
+    end
+
+    self._pillAccent = accent
+    pill.BackgroundColor3, stroke.Color, bar.BackgroundColor3 = accent, accent, accent
+    if glow then
+        glow.Color = accent
+    end
+    if barGlow then
+        barGlow.Color = accent
+    end
+    if not self._pillShown then
+        Tween(pill, FAST, { BackgroundTransparency = 0.76 })
+        Tween(stroke, FAST, { Transparency = 0.7 })
+        Tween(bar, FAST, { BackgroundTransparency = 0 })
+        SoftTween(glow, FAST, { Transparency = 0.82 })
+        SoftTween(barGlow, FAST, { Transparency = 0.35 })
+    end
+    if not moved then
         return
     end
     self._pillKey = key
     self._pillToken = (self._pillToken or 0) + 1
     local token = self._pillToken
 
-    local goalPos = UDim2.fromOffset(x, y)
-    local goalSize = UDim2.fromOffset(w, h)
+    -- the bar sits under the label, or on the outer edge of a sidebar,
+    -- and the fill fades away from it
+    local barSize, rotation
+    if self._navHorizontal ~= false then
+        local below = side ~= "Bottom"
+        bar.AnchorPoint = Vector2.new(0.5, below and 1 or 0)
+        bar.Position = UDim2.new(0.5, 0, below and 1 or 0, below and -2 or 2)
+        barSize, rotation = UDim2.fromOffset(18, 2), below and -90 or 90
+    else
+        local left = side ~= "Right"
+        bar.AnchorPoint = Vector2.new(left and 0 or 1, 0.5)
+        bar.Position = UDim2.new(left and 0 or 1, left and 4 or -4, 0.5, 0)
+        barSize, rotation = UDim2.fromOffset(3, 16), left and 0 or 180
+    end
+    pill.Shade.Rotation = rotation
+    stroke.Shade.Rotation = rotation
 
+    local goalPos, goalSize = UDim2.fromOffset(x, y), UDim2.fromOffset(w, h)
     if self._pillTween then
         self._pillTween:Cancel()
         self._pillTween = nil
     end
 
     if animate and self._pillShown then
+        -- stretch over both tabs first, then let go of the old one
         local cx, cy = pill.Position.X.Offset, pill.Position.Y.Offset
         local cw, ch = pill.Size.X.Offset, pill.Size.Y.Offset
         local x0, y0 = math.min(cx, x), math.min(cy, y)
@@ -2526,34 +2810,38 @@ function Window:_moveIndicator(animate: boolean?)
         })
         self._pillTween = stretch
         stretch.Completed:Once(function(state)
-            if token ~= self._pillToken or state ~= Enum.PlaybackState.Completed then
-                return
+            if token == self._pillToken and state == Enum.PlaybackState.Completed then
+                self._pillTween = Tween(pill, PILL_SETTLE, { Position = goalPos, Size = goalSize })
             end
-            self._pillTween = Tween(pill, PILL_SETTLE, { Position = goalPos, Size = goalSize })
         end)
+
+        bar.Size = UDim2.fromOffset(barSize.X.Offset > 3 and 4 or 3, barSize.Y.Offset > 2 and 4 or 2)
+        Tween(bar, POP, { Size = barSize })
     else
-        pill.Position = goalPos
-        pill.Size = goalSize
+        pill.Position, pill.Size = goalPos, goalSize
+        bar.Size = barSize
     end
 
     self._pillShown = true
 end
-
 
 function Window:_updateNav()
     local theme = self._theme
 
     for _, tab in ipairs(self._tabs) do
         local active = (not self._settingsOpen) and (tab == self._activeTab)
-        local alpha = active and 0 or (tab._hovered and 0.2 or 0.5)
+        local alpha = active and 0 or (tab._hovered and 0.15 or 0.5)
 
+        Tween(tab._navContainer, FAST, {
+            BackgroundTransparency = (tab._hovered and not active) and 0.95 or 1,
+        })
         Tween(tab._navText, FAST, { TextTransparency = alpha })
         Tween(tab._navIcon, FAST, {
             ImageTransparency = alpha,
             ImageColor3 = active and theme.Accent or theme.IconColor,
         })
         if tab._navGlow then
-            (tab._navGlow :: any).Color = theme.Accent
+            tab._navGlow.Color = theme.Accent
             SoftTween(tab._navGlow, FAST, { Transparency = active and 0.5 or 1 })
         end
     end
@@ -2579,7 +2867,7 @@ function Window:_playPageIn(page: GuiObject, direction: number?)
     page.Position = from
     Tween(page, GLIDE, { Position = UDim2.new(0, 0, 0, 0) })
 
-    -- pencere rengiyle ortulup acilan perde = ucuz ama temiz fade-in
+    -- a curtain in the window colour lifts off the page, a cheap stand-in for a fade
     local curtain = self._pageCurtain
     if curtain then
         self._curtainToken = (self._curtainToken or 0) + 1
@@ -2620,7 +2908,6 @@ function Window:_stagger(tab)
     end
 end
 
-
 function Window:SelectTab(tab)
     local wasSettings = self._settingsOpen
     if wasSettings then
@@ -2652,6 +2939,8 @@ function Window:SelectTab(tab)
 
     if wasSettings or previous ~= tab then
         self:_stagger(tab)
+        tab._navIcon.Rotation = -14
+        Tween(tab._navIcon, POP, { Rotation = 0 })
     end
 
     self:_updateNav()
@@ -2690,7 +2979,6 @@ function Window:AddTab(config: { Title: string?, Icon: (string | number)? })
     local page = Create("Frame", {
         Name = "TabPage",
         BackgroundTransparency = 1,
-        BorderSizePixel = 0,
         ClipsDescendants = true,
         Size = UDim2.fromScale(1, 1),
         Visible = false,
@@ -2702,15 +2990,13 @@ function Window:AddTab(config: { Title: string?, Icon: (string | number)? })
         Name = "NavigationButton",
         AutomaticSize = Enum.AutomaticSize.X,
         BackgroundTransparency = 1,
-        Text = "",
         Size = UDim2.new(0, 0, 1, 0),
         Parent = self._navContainer,
     })
-    local navPad = Create("UIPadding", {
-        PaddingLeft = UDim.new(0, 10),
-        PaddingRight = UDim.new(0, 12),
-        Parent = navButton,
-    })
+    navButton.BackgroundColor3 = theme.HoverColor
+    ApplyCorner(navButton, 8)
+    self:_track(navButton, "BackgroundColor3", "HoverColor")
+    local navPad = Pad(navButton, 0, 12, 0, 10)
     Create("UIListLayout", {
         FillDirection = Enum.FillDirection.Horizontal,
         VerticalAlignment = Enum.VerticalAlignment.Center,
@@ -2764,7 +3050,7 @@ function Window:AddTab(config: { Title: string?, Icon: (string | number)? })
     tab._navIcon = navIcon
     tab._navText = navText
 
-        tab._title = config.Title or "Tab"
+    tab._title = config.Title or "Tab"
 
     local function initial(text: string): string
         local ok, ch = pcall(function()
@@ -2862,747 +3148,379 @@ function Tab:SetTitle(text: string)
     end
 end
 
-function Window:_setShown(show: boolean)
-    if self._unloaded or self._loading or self._shown == show then return end
-    self._shown = show
-
-    local main = self.Main
-    local scale = self._scale
-    local fader = self._fader
-
-    self._visToken = (self._visToken or 0) + 1
-    local token = self._visToken
-
-    if not self._visAnimating then
-        self._restPos = main.Position
-    end
-    self._visAnimating = true
-
-    local rest = self._restPos
-    local size = main.AbsoluteSize / math.max(scale.Scale, 0.01)
-    local k = (1 - WIN_SCALE) / 2
-    local shrunk = UDim2.new(
-        rest.X.Scale, rest.X.Offset + size.X * k,
-        rest.Y.Scale, rest.Y.Offset + size.Y * k + 6
-    )
-
-    local function settle()
-        if self._unloaded then
-            return
-        end
-        main.Parent = self.ScreenGui
-        fader.Visible = false
-        self._visAnimating = false
-    end
-
-    main.Parent = fader
-    fader.Visible = true
-
-    if show then
-        self.ScreenGui.Enabled = true
-        if not main.Visible then
-            main.Visible = true
-            scale.Scale = WIN_SCALE
-            main.Position = shrunk
-            fader.GroupTransparency = 1
-        end
-        Tween(scale, WIN_IN, { Scale = 1 })
-        Tween(fader, WIN_FADE, { GroupTransparency = 0 }).Completed:Once(function()
-            if token == self._visToken and not self._unloaded then
-                main.Parent = self.ScreenGui
-                fader.Visible = false
-            end
-        end)
-        Tween(main, WIN_IN, { Position = rest }).Completed:Once(function()
-            if token == self._visToken then
-                settle()
-            end
-        end)
-    else
-        Tween(scale, WIN_OUT, { Scale = WIN_SCALE })
-        Tween(fader, WIN_OUT, { GroupTransparency = 1 })
-        Tween(main, WIN_OUT, { Position = shrunk }).Completed:Once(function()
-            if token ~= self._visToken or self._unloaded then
-                return
-            end
-            main.Visible = false
-            scale.Scale = 1
-            main.Position = rest
-            settle()
-        end)
-    end
-end
-
-
-function Window:Show()
-    self:_setShown(true)
-end
-
-function Window:Hide()
-    self:_setShown(false)
-end
-
-function Window:ToggleVisibility()
-    self:_setShown(not self._shown)
-end
-
+-- show / hide: dust streams in from the screen edges and settles into the
+-- window while it fades in and grows. one clock drives both directions, so a
+-- toggle half way turns the animation around instead of restarting it
 do
-    local WHITE = Color3.new(1, 1, 1)
-    local ASH = Color3.fromRGB(214, 204, 196)
-
-    local GLYPH_UPPER = "ABCDEFGHJKLMNPQRSTUVWXYZ"
-    local GLYPH_LOWER = "abcdefghjkmnopqrstuvwxyz"
-    local GLYPH_DIGIT = "0123456789"
-    local GLYPH_SYMBOL = "#%$@*+=?!/^~"
-    local TEXT_MAX_CHARS = 40
-    local TEXT_MAX_LABELS = 160
-    local TEXT_RATE = 1 / 30
-
-    local STAGE_PAD = 8
-    local GATHER, SCATTER, DRIFT = 1, 2, 3
-
-    local INTRO_GATHER = 0.22
-    local INTRO_HEAD = 0.26
-    local INTRO_HOLD = 1.2
-    local INTRO_RING = TweenInfo.new(0.9, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
-
+    local DUST_PAD = 8
+    local DUST_FLIGHT = 0.6 -- longest flight of one grain
+    local DUST_GATHER = 0.4 -- grains land over this long, centre first
+    local DUST_HEAD = 0.25  -- the window starts fading in this long before the first landing
+    local DUST_LEAD = 0.1   -- shadows arrive last and leave first
+    local DUST_GROW = 0.1   -- how much smaller the window starts out
+    local DUST_RATE = 1.5   -- playback speed of a plain show / hide
+    local DUST_HOLD = 1.2   -- longest the intro waits for the icon download
     local UNLOAD_FADE = TweenInfo.new(0.22, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
-    local UNLOAD_LEAD = 0.2
-
-    -- text scramble -----------------------------------------------------
-
-    local function pick(pool: string, random: Random): string
-        local index = random:NextInteger(1, #pool)
-        return string.sub(pool, index, index)
-    end
-
-    -- digit -> digit, letter -> letter (case kept, a few symbols mixed in), symbol -> symbol
-    local function glyphFor(char: string, random: Random): string
-        if #char > 1 then
-            return pick(GLYPH_LOWER, random)
-        end
-        local byte = string.byte(char)
-        if byte >= 48 and byte <= 57 then
-            return pick(GLYPH_DIGIT, random)
-        elseif byte >= 65 and byte <= 90 then
-            return pick(random:NextNumber() < 0.1 and GLYPH_SYMBOL or GLYPH_UPPER, random)
-        elseif byte >= 97 and byte <= 122 then
-            return pick(random:NextNumber() < 0.1 and GLYPH_SYMBOL or GLYPH_LOWER, random)
-        elseif string.find(GLYPH_SYMBOL, char, 1, true) then
-            return pick(GLYPH_SYMBOL, random)
-        end
-        return char
-    end
-
-    local function splitChars(text: string): {string}?
-        local chars = {}
-        local ok = pcall(function()
-            for _, code in utf8.codes(text) do
-                table.insert(chars, utf8.char(code))
-            end
-        end)
-        if not ok or #chars == 0 or #chars > TEXT_MAX_CHARS then
-            return nil
-        end
-        return chars
-    end
-
-    local function canScramble(object: Instance): boolean
-        if object:IsA("TextLabel") or object:IsA("TextButton") then
-            return true
-        end
-        return object:IsA("TextBox") and object:GetAttribute("NexoScramble") == true
-    end
-
-    -- every text that is really on screen right now (respects Visible + clipping)
-    local function collectText(root: GuiObject)
-        local found = {}
-        local rp, rs = root.AbsolutePosition, root.AbsoluteSize
-
-        local function visit(parent: Instance, x0: number, y0: number, x1: number, y1: number)
-            for _, child in ipairs(parent:GetChildren()) do
-                if #found >= TEXT_MAX_LABELS then
-                    return
-                end
-                if child:IsA("GuiObject") and child.Visible then
-                    local p, s = child.AbsolutePosition, child.AbsoluteSize
-                    local cx0, cy0, cx1, cy1 = p.X, p.Y, p.X + s.X, p.Y + s.Y
-
-                    if canScramble(child) and cx1 > x0 and cx0 < x1 and cy1 > y0 and cy0 < y1 then
-                        local label = child :: any
-                        local text = label.Text
-                        local rich = (not child:IsA("TextBox")) and label.RichText
-                        if text ~= "" and not label.TextWrapped and label.TextTransparency < 0.95
-                            and not (rich and string.find(text, "[<&]")) then
-                            local chars = splitChars(text)
-                            if chars then
-                                local anchor = cx0
-                                if label.TextXAlignment == Enum.TextXAlignment.Right then
-                                    anchor = cx1
-                                elseif label.TextXAlignment == Enum.TextXAlignment.Center then
-                                    anchor = (cx0 + cx1) / 2
-                                end
-                                table.insert(found, {
-                                    label = label,
-                                    chars = chars,
-                                    text = text,
-                                    written = text,
-                                    x = math.clamp(anchor - rp.X, 0, rs.X),
-                                    start = 0,
-                                    span = 0.4,
-                                    done = false,
-                                })
-                            end
-                        end
-                    end
-
-                    if child.ClipsDescendants then
-                        local nx0, ny0 = math.max(x0, cx0), math.max(y0, cy0)
-                        local nx1, ny1 = math.min(x1, cx1), math.min(y1, cy1)
-                        if nx1 > nx0 and ny1 > ny0 then
-                            visit(child, nx0, ny0, nx1, ny1)
-                        end
-                    else
-                        visit(child, x0, y0, x1, y1)
-                    end
-                end
-            end
-        end
-
-        visit(root, rp.X, rp.Y, rp.X + rs.X, rp.Y + rs.Y)
-        return found
-    end
-
-    -- dissolve = false: noise resolves into the real text (left -> right)
-    -- dissolve = true : real text decays into noise and stays noisy
-    local function stepText(entries, now: number, random: Random, dissolve: boolean)
-        for _, entry in ipairs(entries) do
-            if not entry.done and now >= entry.start then
-                local label = entry.label
-                if not label.Parent or label.Text ~= entry.written then
-                    entry.done = true -- someone else changed it, hands off
-                else
-                    local k = (now - entry.start) / entry.span
-                    if k >= 1 and not dissolve then
-                        label.Text = entry.text
-                        entry.done = true
-                    else
-                        local chars = entry.chars
-                        local count = #chars
-                        k = math.clamp(k, 0, 1)
-                        local edge = dissolve and math.ceil(count * k) or math.floor(count * k)
-                        local out = table.create(count)
-                        for index, char in ipairs(chars) do
-                            local keep = index <= edge
-                            if dissolve then
-                                keep = not keep
-                            end
-                            out[index] = keep and char or glyphFor(char, random)
-                        end
-                        local text = table.concat(out)
-                        label.Text = text
-                        entry.written = text
-                    end
-                end
-            end
-        end
-    end
-
-    local function restoreText(entries)
-        for _, entry in ipairs(entries) do
-            if not entry.done then
-                entry.done = true
-                local label = entry.label
-                pcall(function()
-                    if label.Parent and label.Text == entry.written then
-                        label.Text = entry.text
-                    end
-                end)
-            end
-        end
-    end
-
-    -- dust --------------------------------------------------------------
+    local RING_FADE = TweenInfo.new(0.9, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
 
     local function dustPalette(theme): {Color3}
-        local ink = theme.PrimaryText
-        local accent = theme.Accent
+        local ink, accent = theme.PrimaryText, theme.Accent
+        local base, card = theme.WindowBackground, theme.CategoryBackground
         return {
-            theme.WindowBackground:Lerp(ink, 0.2),
-            theme.WindowBackground:Lerp(ink, 0.36),
-            theme.CategoryBackground:Lerp(ink, 0.26),
-            theme.CategoryBackground:Lerp(ink, 0.44),
-            theme.SecondaryText,
-            ink,
-            accent,
-            accent:Lerp(WHITE, 0.35),
+            base:Lerp(ink, 0.22), base:Lerp(ink, 0.4),
+            card:Lerp(ink, 0.3), card:Lerp(ink, 0.5),
+            theme.SecondaryText, ink,
+            accent, accent:Lerp(Color3.new(1, 1, 1), 0.35),
         }
     end
 
-    local function grain(random: Random, palette: {Color3}, mode: number, born: number, life: number,
-        x: number, y: number, dx: number, dy: number, size: number, alpha: number, sway: number)
-        local length = math.sqrt(dx * dx + dy * dy)
-        local nx, ny = 0, 1
-        if length > 1 then
-            nx, ny = -dy / length, dx / length
+    -- how far p can travel along d before it leaves [-margin, size + margin]
+    local function exitDistance(p: number, d: number, size: number, margin: number): number
+        if d > 1e-4 then
+            return (size + margin - p) / d
+        elseif d < -1e-4 then
+            return (-margin - p) / d
         end
-        return {
-            mode = mode, born = born, life = life,
-            x = x, y = y, dx = dx, dy = dy, nx = nx, ny = ny,
-            size = size, alpha = alpha, sway = sway,
-            phase = random:NextNumber(0, math.pi * 2),
-            freq = random:NextNumber(3, 8),
-            rot = random:NextNumber(0, 90),
-            spin = random:NextNumber(-220, 220),
-            color = palette[random:NextInteger(1, #palette)],
-        }
+        return math.huge
     end
 
-    -- closed-form particles: no per-particle tweens, frames are pooled
-    local function newDust(parent: Instance, zIndex: number)
-        local layer = Create("Frame", {
-            Name = "Dust",
-            BackgroundTransparency = 1,
-            BorderSizePixel = 0,
-            Size = UDim2.fromScale(1, 1),
-            ZIndex = zIndex,
-            Parent = parent,
-        })
-        local live, spare = {}, {}
+    function Window:_dustStage()
+        if self._stage then
+            return self._stage
+        end
 
-        local function emit(p)
-            local frame = table.remove(spare)
-            if not frame then
-                frame = Instance.new("Frame")
-                frame.AnchorPoint = Vector2.new(0.5, 0.5)
-                frame.BorderSizePixel = 0
-                frame.Parent = layer
+        local gui = self.ScreenGui
+        local shadows = {}
+        for _, child in ipairs(self.Main:GetChildren()) do
+            if child.ClassName == "UIShadow" then
+                table.insert(shadows, { inst = child, prop = "Transparency", base = (child :: any).Transparency })
             end
-            frame.BackgroundColor3 = p.color
-            frame.BackgroundTransparency = 1
-            frame.Visible = true
-            p.frame = frame
-            live[#live + 1] = p
+        end
+        local glow = gui:FindFirstChild("MainShadow")
+        if glow then
+            table.insert(shadows, { inst = glow, prop = "ImageTransparency", base = (glow :: any).ImageTransparency })
         end
 
-        local function step(now: number)
-            for index = #live, 1, -1 do
-                local p = live[index]
-                local frame = p.frame
-                local k = (now - p.born) / p.life
-                if k >= 1 then
-                    frame.Visible = false
-                    spare[#spare + 1] = frame
-                    local last = #live
-                    live[index] = live[last]
-                    live[last] = nil
-                elseif k >= 0 then
-                    local travel, alpha, size, sway
-                    local mode = p.mode
-                    if mode == GATHER then
-                        travel = k * k
-                        alpha = math.min(k * 5, 1) * math.min((1 - k) * 9, 1)
-                        size = p.size * (1 - 0.5 * travel)
-                        sway = (1 - k) * (1 - k)
-                    elseif mode == SCATTER then
-                        travel = k * math.sqrt(k)
-                        alpha = math.min(k * 16, 1) * (1 - k) * math.sqrt(1 - k)
-                        size = p.size * (1 - 0.6 * k)
-                        sway = k
-                    else
-                        travel = k
-                        alpha = math.sin(math.pi * k)
-                        size = p.size
-                        sway = 1
-                    end
-                    local wave = math.sin(p.phase + k * p.freq) * p.sway * sway
-                    frame.Position = UDim2.fromOffset(
-                        p.x + p.dx * travel + p.nx * wave,
-                        p.y + p.dy * travel + p.ny * wave
-                    )
-                    frame.Size = UDim2.fromOffset(size, size)
-                    frame.BackgroundTransparency = 1 - alpha * p.alpha
-                    frame.Rotation = p.rot + p.spin * k
+        self._stage = {
+            canvas = self._fader,
+            -- screen sized, so the window keeps its own Position inside the canvas
+            origin = Create("Frame", { Name = "Origin", BackgroundTransparency = 1, Parent = self._fader }),
+            layer = Create("Frame", {
+                Name = "Dust",
+                BackgroundTransparency = 1,
+                Size = UDim2.fromScale(1, 1),
+                Visible = false,
+                ZIndex = 3,
+                Parent = gui,
+            }),
+            shadows = shadows,
+            grains = {},
+            spare = {},
+        }
+        return self._stage
+    end
+
+    local function seedGrains(stage, run, main: GuiObject, view: Vector2)
+        local random = Random.new()
+        local grains = stage.grains
+        local width, height = main.Size.X.Offset, main.Size.Y.Offset
+        local cx = main.Position.X.Scale * view.X + main.Position.X.Offset + width / 2
+        local cy = main.Position.Y.Scale * view.Y + main.Position.Y.Offset + height / 2
+        local count = math.clamp(math.floor(width * height / 900), 160, 460)
+        local curl = random:NextNumber() < 0.5 and -1 or 1 -- the whole cloud turns one way
+
+        for index = 1, count do
+            local grain = grains[index]
+            if not grain then
+                grain = {}
+                grains[index] = grain
+            end
+
+            -- home is a point on the window, the launch point lies just past the screen edge
+            local hx = (random:NextNumber() - 0.5) * width
+            local hy = (random:NextNumber() - 0.5) * height
+            local angle = random:NextNumber(0, math.pi * 2)
+            local ux, uy = math.cos(angle), math.sin(angle)
+            local far = math.max(math.min(
+                exitDistance(cx + hx, ux, view.X, 24),
+                exitDistance(cy + hy, uy, view.Y, 24)
+            ), 160)
+            local rim = math.sqrt((hx / width) ^ 2 + (hy / height) ^ 2) * 1.414 -- 0 centre, 1 corner
+
+            grain.hx, grain.hy = hx, hy
+            grain.dx, grain.dy = ux * far, uy * far
+            grain.nx, grain.ny = -uy * curl, ux * curl
+            grain.arrive = DUST_GATHER * (0.15 + 0.85 * (0.7 * rim + 0.3 * random:NextNumber()))
+            grain.life = DUST_FLIGHT * random:NextNumber(0.55, 1)
+            grain.bend = far * random:NextNumber(0.3, 1.2)
+            grain.sway = random:NextNumber(3, 12)
+            grain.phase = random:NextNumber(0, math.pi * 2)
+            grain.freq = random:NextNumber(3, 8)
+            grain.size = math.floor(1.5 + random:NextNumber() ^ 2 * 2)
+            grain.alpha = random:NextNumber(0.55, 1)
+            grain.tone = random:NextInteger(1, 8)
+        end
+        run.count, run.budget = count, count
+    end
+
+    local function finishDust(window, run)
+        local stage, main = window._stage, window.Main
+
+        run.conn:Disconnect()
+        run.shield:Destroy()
+        window._run = nil
+        window._visAnimating = false
+        window._loading = false
+        window._veil = 0
+
+        for index = 1, run.count do
+            local grain = stage.grains[index]
+            if grain.frame then
+                grain.frame.Visible = false
+                table.insert(stage.spare, grain.frame)
+                grain.frame = nil
+            end
+        end
+        for _, shadow in ipairs(stage.shadows) do
+            shadow.inst[shadow.prop] = shadow.base
+        end
+
+        stage.layer.Visible = false
+        stage.canvas.Visible = false
+        stage.canvas.GroupTransparency = 0
+        window._scale.Scale = 1
+        main.Parent = window.ScreenGui
+        main.Visible = run.dir > 0
+
+        if run.dir > 0 then
+            local ring = Create("Frame", {
+                Name = "Flash",
+                BackgroundTransparency = 1,
+                Position = UDim2.fromOffset(1, 1),
+                Size = UDim2.new(1, -2, 1, -2),
+                ZIndex = 870,
+                Parent = main,
+            })
+            ApplyCorner(ring, 9)
+            local stroke = Create("UIStroke", {
+                Color = window._theme.Accent,
+                Thickness = 1.5,
+                Transparency = 0.3,
+                Parent = ring,
+            })
+            Tween(stroke, RING_FADE, { Transparency = 1 }).Completed:Once(function()
+                ring:Destroy()
+            end)
+        end
+
+        local done = run.onDone
+        run.onDone = nil
+        if done then
+            done()
+        end
+    end
+
+    local function stepDust(window, run, dt: number)
+        local stage, main = window._stage, window.Main
+        local canvas = stage.canvas
+        local last = DUST_GATHER + DUST_LEAD
+        local clock = math.clamp(run.clock + math.min(dt, 1 / 30) * run.rate * run.dir, -DUST_FLIGHT, last)
+        run.clock = clock
+
+        -- a device that keeps missing frames gets a thinner cloud, the timing stays
+        run.load = run.load * 0.8 + dt * 0.2
+        if run.load > 1 / 35 then
+            run.budget = math.max(run.budget - 20, 120)
+        end
+
+        local build = math.clamp((clock + DUST_HEAD) / (DUST_GATHER + DUST_HEAD), 0, 1)
+        local scale = 1 - DUST_GROW * (1 - build) ^ 3
+        local staged = clock < DUST_GATHER
+        if staged ~= run.staged then
+            run.staged = staged
+            canvas.Visible = staged
+            main.Parent = staged and stage.origin or window.ScreenGui
+        end
+        if build > 0 and not run.woken then
+            run.woken = true
+            local page = window._settingsOpen and window._settingsTab or window._activeTab
+            if page then
+                window:_stagger(page)
+            end
+        end
+        window._scale.Scale = scale
+        canvas.GroupTransparency = 1 - build * build * (3 - 2 * build)
+        main.Visible = build > 0
+
+        local view = window.ScreenGui.AbsoluteSize
+        local position, size = main.Position, main.Size
+        local width, height = size.X.Offset, size.Y.Offset
+        local left = math.floor(position.X.Scale * view.X + position.X.Offset)
+        local top = math.floor(position.Y.Scale * view.Y + position.Y.Offset)
+        if left ~= run.left or top ~= run.top or width ~= run.width or height ~= run.height then
+            run.left, run.top, run.width, run.height = left, top, width, height
+            canvas.Position = UDim2.fromOffset(left - DUST_PAD, top - DUST_PAD)
+            canvas.Size = UDim2.fromOffset(width + DUST_PAD * 2, height + DUST_PAD * 2)
+        end
+        -- UIScale shrinks towards the top left corner, the origin moves to keep the centre still
+        stage.origin.Size = UDim2.fromOffset(view.X, view.Y)
+        stage.origin.Position = UDim2.fromOffset(
+            DUST_PAD - left + width * (1 - scale) / 2,
+            DUST_PAD - top + height * (1 - scale) / 2
+        )
+
+        -- shadows reach outside the canvas, so they are handled on their own
+        local presence = math.clamp((clock - DUST_GATHER) / DUST_LEAD, 0, 1)
+        window._veil = 1 - presence
+        for _, shadow in ipairs(stage.shadows) do
+            shadow.inst[shadow.prop] = 1 - (1 - shadow.base) * presence
+        end
+
+        local grains = stage.grains
+        local theme = window._theme
+        if theme.Accent ~= run.accent or theme.WindowBackground ~= run.base then
+            run.accent, run.base = theme.Accent, theme.WindowBackground
+            run.palette = dustPalette(theme)
+            for index = 1, run.count do
+                local grain = grains[index]
+                if grain.frame then
+                    grain.frame.BackgroundColor3 = run.palette[grain.tone]
                 end
             end
         end
 
-        return { layer = layer, live = live, emit = emit, step = step }
-    end
-
-    -- sweep -------------------------------------------------------------
-
-    local function sweepEase(p: number): number
-        return 0.5 - 0.5 * math.cos(math.pi * math.clamp(p, 0, 1))
-    end
-
-    local function sweepTime(f: number): number -- inverse of sweepEase
-        return math.acos(1 - 2 * math.clamp(f, 0, 1)) / math.pi
-    end
-
-    -- soft vertical edge at `front` (px from the stage's left side)
-    -- reveal = true : everything left of the edge is visible
-    -- reveal = false: everything left of the edge is gone
-    local function setMask(gradient: UIGradient, front: number, soft: number, width: number, reveal: boolean)
-        local function at(time: number): number
-            local v = math.clamp((time * width - (front - soft)) / (soft * 2), 0, 1)
-            return reveal and v or 1 - v
+        -- every grain is a pure function of the clock: u = 0 at home, 1 at the screen edge
+        local cx, cy = left + width / 2, top + height / 2
+        local spare, palette, budget = stage.spare, run.palette, run.budget
+        for index = 1, run.count do
+            local grain = grains[index]
+            local frame = grain.frame
+            local u = (grain.arrive - clock) / grain.life
+            if u > 0 and u < 1 and (frame or index <= budget) then
+                if not frame then
+                    frame = table.remove(spare)
+                    if not frame then
+                        frame = Instance.new("Frame")
+                        frame.AnchorPoint = Vector2.new(0.5, 0.5)
+                        frame.BorderSizePixel = 0
+                        frame.Parent = stage.layer
+                    end
+                    frame.Size = UDim2.fromOffset(grain.size, grain.size)
+                    frame.BackgroundColor3 = palette[grain.tone]
+                    frame.Visible = true
+                    grain.frame, grain.shown = frame, nil
+                end
+                local travel = u * math.sqrt(u)
+                local drift = grain.bend * u * (1 - u) + math.sin(grain.phase + u * grain.freq) * grain.sway * u
+                frame.Position = UDim2.fromOffset(
+                    cx + grain.hx + grain.dx * travel + grain.nx * drift,
+                    cy + grain.hy + grain.dy * travel + grain.ny * drift
+                )
+                local alpha = math.floor(grain.alpha * math.min(u * 9, 1) * math.min((1 - u) * 8, 1) * 32 + 0.5) / 32
+                if alpha ~= grain.shown then
+                    grain.shown = alpha
+                    frame.BackgroundTransparency = 1 - alpha
+                end
+            elseif frame then
+                frame.Visible = false
+                spare[#spare + 1] = frame
+                grain.frame = nil
+            end
         end
-        local a = (front - soft) / width
-        local b = (front + soft) / width
-        local points = { NumberSequenceKeypoint.new(0, at(0)) }
-        local last = 0
-        if a > 0.002 and a < 0.998 then
-            table.insert(points, NumberSequenceKeypoint.new(a, at(a)))
-            last = a
+
+        if (run.dir > 0 and clock >= last) or (run.dir < 0 and clock <= -DUST_FLIGHT) then
+            finishDust(window, run)
         end
-        if b > last + 0.002 and b < 0.998 then
-            table.insert(points, NumberSequenceKeypoint.new(b, at(b)))
-        end
-        table.insert(points, NumberSequenceKeypoint.new(1, at(1)))
-        gradient.Transparency = NumberSequence.new(points)
     end
 
-    -- intro: the window condenses out of dust ----------------------------
+    function Window:_dust(opening: boolean, rate: number?, onDone: (() -> ())?)
+        local run = self._run
+        if run then
+            run.dir = opening and 1 or -1
+            run.onDone = onDone
+            return
+        end
+
+        local stage = self:_dustStage()
+        run = {
+            dir = opening and 1 or -1,
+            rate = rate or DUST_RATE,
+            clock = opening and -DUST_FLIGHT or DUST_GATHER + DUST_LEAD,
+            load = 0,
+            woken = not opening,
+            onDone = onDone,
+            shield = Create("TextButton", {
+                Name = "Shield",
+                BackgroundTransparency = 1,
+                Size = UDim2.fromScale(1, 1),
+                ZIndex = 900,
+                Parent = self.Main,
+            }),
+        }
+        self._run = run
+        self._visAnimating = true
+
+        seedGrains(stage, run, self.Main, self.ScreenGui.AbsoluteSize)
+        stage.layer.Visible = true
+
+        local function step(dt: number)
+            local ok, err = pcall(stepDust, self, run, dt)
+            if not ok then
+                warn("[Nexo] dust animation failed: " .. tostring(err))
+                pcall(finishDust, self, run)
+            end
+        end
+        run.conn = RunService.Heartbeat:Connect(step)
+        step(0)
+    end
+
+    function Window:_setShown(show: boolean)
+        if self._unloaded or self._loading or self._shown == show then
+            return
+        end
+        self._shown = show
+        if show then
+            self.ScreenGui.Enabled = true
+        end
+        self:_dust(show)
+    end
+
+    function Window:Show()
+        self:_setShown(true)
+    end
+
+    function Window:Hide()
+        self:_setShown(false)
+    end
+
+    function Window:ToggleVisibility()
+        self:_setShown(not self._shown)
+    end
 
     function Window:_playIntro(config)
         config = config or {}
         self._loading = true
 
         task.defer(function()
-            local main, gui = self.Main, self.ScreenGui
-            if self._unloaded or not gui.Parent then
+            if self._unloaded or not self.ScreenGui.Parent then
                 self._loading = false
                 return
             end
             self:_clampToScreen(false)
 
-            local rest, full = main.Position, main.Size
-            local W, H = full.X.Offset, full.Y.Offset
-            if self._minimized or self._maximized or self._maxAnimating
-                or full.X.Scale ~= 0 or full.Y.Scale ~= 0 or W < 120 or H < TOPBAR_H + 80 then
-                self._loading = false
-                self:Show()
+            -- a first run is still downloading icons, don't draw the window with holes in it
+            local waited = 0
+            while LucideLoading and waited < DUST_HOLD and not self._unloaded do
+                waited += RunService.Heartbeat:Wait()
+            end
+            if self._unloaded then
                 return
             end
 
-            local speed = math.clamp(tonumber(config.IntroSpeed) or 1, 0.6, 1.6)
-            local random = Random.new()
-            local PAD = STAGE_PAD
-            local stageW = W + PAD * 2
-            local soft = math.clamp(stageW * 0.07, 28, 64)
-            local sweep = math.clamp(0.62 + W / 3000, 0.7, 1)
-            local total = math.clamp(math.floor(W * H / 1300), 120, 380)
-            local palette = dustPalette(self._theme)
-            local pendingSave = false
-
-            -- lock everything that could move / resize / save the window meanwhile
             self._shown = true
-            self._visAnimating = true
-            self._minimizeAnimating = true
-            self._maxAnimating = true
-            self._saveLayout = function()
-                pendingSave = true
-            end
-
-            local stage = Create("CanvasGroup", {
-                Name = "IntroStage",
-                BackgroundTransparency = 1,
-                BorderSizePixel = 0,
-                Position = UDim2.new(rest.X.Scale, rest.X.Offset - PAD, rest.Y.Scale, rest.Y.Offset - PAD),
-                Size = UDim2.fromOffset(stageW, H + PAD * 2),
-                Parent = gui,
-            })
-            local mask = Create("UIGradient", { Parent = stage })
-            setMask(mask, -soft, soft, stageW, true)
-
-            local glow = gui:FindFirstChild("MainShadow")
-            local glowBase: number? = nil
-            if glow and glow:IsA("ImageLabel") then
-                glowBase = glow.ImageTransparency
-            end
-
-            local shadows = {}
-            for _, child in ipairs(main:GetChildren()) do
-                if child.ClassName == "UIShadow" then
-                    pcall(function()
-                        local shadow = child :: any
-                        local value = shadow.Transparency
-                        shadow.Transparency = 1
-                        table.insert(shadows, { inst = shadow, value = value })
-                    end)
-                end
-            end
-
-            local shield = Create("TextButton", {
-                Name = "IntroShield",
-                BackgroundTransparency = 1,
-                Size = UDim2.fromScale(1, 1),
-                Text = "",
-                ZIndex = 900,
-                Parent = main,
-            })
-
-            local veil = nil
-            if glow and glowBase then
-                veil = Create("CanvasGroup", {
-                    Name = "IntroVeil",
-                    BackgroundTransparency = 1,
-                    BorderSizePixel = 0,
-                    GroupTransparency = 1,
-                    Size = UDim2.fromScale(1, 1),
-                    ZIndex = 0,
-                    Parent = gui,
-                })
-                glow.Parent = veil
-            end
-
-            local cloud = Create("Frame", {
-                Name = "IntroCloud",
-                BackgroundTransparency = 1,
-                BorderSizePixel = 0,
-                Position = stage.Position,
-                Size = stage.Size,
-                ZIndex = 3,
-                Parent = gui,
-            })
-            local dust = newDust(cloud, 1)
-            local accent = self._theme.Accent
-
-            local edge = Create("Frame", {
-                Name = "Edge",
-                AnchorPoint = Vector2.new(0.5, 0),
-                BackgroundColor3 = accent:Lerp(WHITE, 0.45),
-                BackgroundTransparency = 1,
-                BorderSizePixel = 0,
-                Position = UDim2.fromOffset(0, PAD),
-                Size = UDim2.fromOffset(2, H),
-                ZIndex = 2,
-                Parent = cloud,
-            })
-            Create("UIGradient", {
-                Rotation = 90,
-                Transparency = NumberSequence.new({
-                    NumberSequenceKeypoint.new(0, 1),
-                    NumberSequenceKeypoint.new(0.2, 0),
-                    NumberSequenceKeypoint.new(0.8, 0),
-                    NumberSequenceKeypoint.new(1, 1),
-                }),
-                Parent = edge,
-            })
-
-            main.Parent = stage
-            main.Position = UDim2.fromOffset(PAD, PAD)
-            main.Visible = true
-
-            local span = stageW + soft * 2
-            local t, held, textClock = 0, 0, 0
-            local sweepStart, settle = nil, 0
-            local entries = {}
-            local cloudBudget, gatherBudget, lastFront = 0, 0, -soft
-
-            local function frontAt(time: number): number
-                return -soft + span * sweepEase((time - sweepStart) / sweep)
-            end
-            local function arrival(x: number): number
-                return sweepStart + sweepTime((x + soft) / span) * sweep
-            end
-
-            local function puff()
-                local x = PAD + random:NextNumber(0, W)
-                local life = random:NextNumber(0.45, 0.85)
-                if sweepStart then
-                    life = math.min(life, arrival(x) - t)
-                    if life < 0.2 then
-                        return
-                    end
-                end
-                dust.emit(grain(random, palette, DRIFT, t, life,
-                    x, PAD + random:NextNumber(0, H),
-                    random:NextNumber(-16, 16), random:NextNumber(-20, 8),
-                    random:NextNumber(1.5, 4.5), random:NextNumber(0.3, 0.85), random:NextNumber(3, 10)))
-            end
-
-            local finished = false
-            local conn = nil
-
-            local function finish(clean: boolean)
-                if finished then
-                    return
-                end
-                finished = true
-                if conn then
-                    conn:Disconnect()
-                end
-                self._introCancel = nil
-                self._saveLayout = nil
-                self._minimizeAnimating = false
-                self._maxAnimating = false
-                self._visAnimating = false
-                self._loading = false
-
-                restoreText(entries)
-                pcall(function()
-                    if main.Parent == stage then
-                        main.Parent = gui
-                        main.Position = rest
-                    end
-                    main.Visible = true
-                    if glow and veil and glow.Parent == veil then
-                        glow.Parent = gui
-                    end
-                end)
-
-                local alive = not self._unloaded and main.Parent ~= nil
-                for _, shadow in ipairs(shadows) do
-                    if alive and clean then
-                        SoftTween(shadow.inst, SLOW, { Transparency = shadow.value })
-                    else
-                        pcall(function()
-                            shadow.inst.Transparency = shadow.value
-                        end)
-                    end
-                end
-
-                shield:Destroy()
-                cloud:Destroy()
-                if veil then
-                    veil:Destroy()
-                end
-                if main.Parent ~= stage then
-                    stage:Destroy()
-                end
-
-                if alive and clean then
-                    local ring = Create("Frame", {
-                        Name = "IntroRing",
-                        BackgroundTransparency = 1,
-                        BorderSizePixel = 0,
-                        Position = UDim2.fromOffset(1, 1),
-                        Size = UDim2.new(1, -2, 1, -2),
-                        ZIndex = 870,
-                        Parent = main,
-                    })
-                    Create("UICorner", { CornerRadius = UDim.new(0, 9), Parent = ring })
-                    local ringStroke = Create("UIStroke", {
-                        Color = accent,
-                        Thickness = 1.5,
-                        Transparency = 0.35,
-                        Parent = ring,
-                    })
-                    Tween(ringStroke, INTRO_RING, { Transparency = 1 }).Completed:Once(function()
-                        ring:Destroy()
-                    end)
-                end
-
-                if alive and pendingSave then
-                    self:_saveLayout()
-                end
-            end
-            self._introCancel = function()
-                finish(false)
-            end
-
-            conn = RunService.Heartbeat:Connect(function(dt)
-                local ok, err = pcall(function()
-                    if self._unloaded or not main.Parent then
-                        finish(false)
-                        return
-                    end
-                    local step = math.min(dt, 1 / 30) * speed
-                    t += step
-
-                    if not sweepStart then
-                        cloudBudget = math.min(cloudBudget + step * total * 2.2, 24)
-                        while cloudBudget >= 1 do
-                            cloudBudget -= 1
-                            puff()
-                        end
-                        dust.step(t)
-
-                        if t < INTRO_GATHER then
-                            return
-                        end
-                        if LucideLoading and held < INTRO_HOLD then
-                            held += dt
-                            return
-                        end
-
-                        sweepStart = t
-                        settle = t + sweep
-                        entries = collectText(main)
-                        for _, entry in ipairs(entries) do
-                            local noise = table.create(#entry.chars)
-                            for index, char in ipairs(entry.chars) do
-                                noise[index] = glyphFor(char, random)
-                            end
-                            entry.written = table.concat(noise)
-                            entry.label.Text = entry.written
-                            entry.start = arrival(entry.x + PAD) - 0.1
-                            entry.span = 0.28 + #entry.chars * 0.012
-                            settle = math.max(settle, entry.start + entry.span + TEXT_RATE * 2)
-                        end
-                        settle = math.min(settle, t + sweep + 0.6)
-
-                        local page = self._settingsOpen and self._settingsTab or self._activeTab
-                        if page then
-                            self:_stagger(page)
-                        end
-                        return
-                    end
-
-                    local p = math.clamp((t - sweepStart) / sweep, 0, 1)
-                    local front = frontAt(t)
-                    setMask(mask, front, soft, stageW, true)
-                    if veil then
-                        veil.GroupTransparency = 1 - p
-                    end
-
-                    local onWindow = front > PAD and front < PAD + W
-                    edge.Position = UDim2.fromOffset(front, PAD)
-                    edge.BackgroundTransparency = onWindow and (0.25 + 0.5 * p) or 1
-
-                    gatherBudget = math.min(gatherBudget + (front - lastFront) / span * total * 1.2, 30)
-                    lastFront = front
-                    while gatherBudget >= 1 do
-                        gatherBudget -= 1
-                        local life = random:NextNumber(INTRO_HEAD, INTRO_HEAD + 0.3)
-                        local tx = frontAt(t + life) -- lands exactly when the front gets there
-                        if tx > PAD and tx < PAD + W then
-                            local ox, oy = random:NextNumber(50, 180), random:NextNumber(-90, 60)
-                            dust.emit(grain(random, palette, GATHER, t, life,
-                                tx + ox, PAD + random:NextNumber(0, H) + oy, -ox, -oy,
-                                random:NextNumber(2, 5), random:NextNumber(0.5, 1), random:NextNumber(4, 14)))
-                        end
-                    end
-
-                    if p < 1 then
-                        cloudBudget = math.min(cloudBudget + step * total * 1.2 * (1 - p), 24)
-                        while cloudBudget >= 1 do
-                            cloudBudget -= 1
-                            puff()
-                        end
-                    end
-                    dust.step(t)
-
-                    textClock += step
-                    if textClock >= TEXT_RATE then
-                        textClock = 0
-                        stepText(entries, t, random, false)
-                    end
-
-                    if t >= settle and (#dust.live == 0 or t > settle + 0.25) then
-                        finish(true)
-                    end
-                end)
-                if not ok then
-                    warn("[Nexo] intro failed: " .. tostring(err))
-                    finish(false)
-                end
-            end)
+            self:_dust(true, 0.85 * math.clamp(tonumber(config.IntroSpeed) or 1, 0.6, 1.6))
         end)
     end
-
 
     function Window:UnloadGui(instant: boolean?)
         if self._unloaded then
@@ -3610,16 +3528,13 @@ do
         end
         self._unloaded = true
         self._loading = false
-        self._capturing = true
-        if self._introCancel then
-            pcall(self._introCancel)
-        end
+        self._capturing = true -- keybinds stop reacting from here on
 
         for _, connection in ipairs(self._connections or {}) do
             connection:Disconnect()
         end
 
-        local gui, main, fader = self.ScreenGui, self.Main, self._fader
+        local gui, run = self.ScreenGui, self._run
 
         local function teardown()
             local tabs = table.clone(self._tabs)
@@ -3635,222 +3550,64 @@ do
                     end
                 end
             end
-
             gui:Destroy()
 
             local notifyGui = self._notifyGui
-            if notifyGui then
-                if instant then
+            if notifyGui and instant then
+                notifyGui:Destroy()
+            elseif notifyGui then
+                task.delay(0.8, function()
                     notifyGui:Destroy()
-                else
-                    task.delay(0.8, function()
-                        notifyGui:Destroy()
-                    end)
-                end
+                end)
             end
         end
 
         if instant or not gui.Parent then
+            if run then
+                run.conn:Disconnect()
+            end
             teardown()
             return
         end
 
-        pcall(function()
-            self:_closeMenu()
-        end)
+        pcall(self._closeMenu, self)
         for _, entry in ipairs(table.clone(self._notifs or {})) do
             pcall(entry.dismiss)
         end
 
-        task.spawn(function()
-            local ok, err = pcall(function()
-                local visible = self._shown == true and main.Visible and main.Parent ~= nil
-                local origin = gui.AbsolutePosition
-                local theme = self._theme
-
-                -- floats, keybind list, tooltip... simply fade
-                local extras = Create("CanvasGroup", {
-                    Name = "UnloadFade",
-                    BackgroundTransparency = 1,
-                    BorderSizePixel = 0,
-                    Size = UDim2.fromScale(1, 1),
-                    ZIndex = 2,
-                    Parent = gui,
-                })
-                pcall(function()
-                    (extras :: any).Interactable = false
-                end)
-                local hasExtras = false
-                for _, child in ipairs(gui:GetChildren()) do
-                    if child:IsA("GuiObject") and child ~= extras and child ~= main and child ~= fader
-                        and child.ZIndex >= 2 then
-                        hasExtras = hasExtras or child.Visible
-                        child.Parent = extras
-                    end
-                end
-                Tween(extras, UNLOAD_FADE, { GroupTransparency = 1 })
-
-                if not visible then
-                    if hasExtras or self._visAnimating then
-                        task.wait(UNLOAD_FADE.Time + 0.03)
-                    end
-                    return
-                end
-
-                -- freeze whatever is still tweening the window
-                local holdMain = TweenService:Create(main, TweenInfo.new(1), {
-                    Position = main.Position,
-                    Size = main.Size,
-                })
-                local holdScale = TweenService:Create(self._scale, TweenInfo.new(1), {
-                    Scale = self._scale.Scale,
-                })
-                holdMain:Play()
-                holdScale:Play()
-                RunService.Heartbeat:Wait()
-                holdMain:Cancel()
-                holdScale:Cancel()
-
-                local pos = main.AbsolutePosition - origin
-                local size = main.AbsoluteSize
-                local x, y = math.floor(pos.X + 0.5), math.floor(pos.Y + 0.5)
-                local w, h = math.floor(size.X + 0.5), math.floor(size.Y + 0.5)
-                if w < 8 or h < 8 then
-                    return
-                end
-                if main.Parent ~= gui then
-                    main.Parent = gui -- was mid show/hide inside the fader
-                end
-
-                Create("TextButton", {
-                    Name = "UnloadShield",
-                    BackgroundTransparency = 1,
-                    Size = UDim2.fromScale(1, 1),
-                    Text = "",
-                    ZIndex = 1000,
-                    Parent = main,
-                })
-
-                local PAD = STAGE_PAD
-                local stageW = w + PAD * 2
-                local soft = math.clamp(stageW * 0.05, 18, 44)
-                local span = stageW + soft * 2
-                local sweep = math.clamp(0.75 + w / 2400, 0.85, 1.25)
-                local total = math.clamp(math.floor(w * h / 800), 70, 480)
-                local finishAt = UNLOAD_LEAD + sweep
-                local random = Random.new()
-
-                local palette = dustPalette(theme)
-                for index = 1, 6 do
-                    palette[index] = palette[index]:Lerp(ASH, 0.3)
-                end
-
-                local shadows = {}
-                for _, child in ipairs(main:GetChildren()) do
-                    if child.ClassName == "UIShadow" then
-                        table.insert(shadows, child)
-                        SoftTween(child, UNLOAD_FADE, { Transparency = 1 })
-                    end
-                end
-                local glowImage = gui:FindFirstChild("MainShadow")
-                if glowImage and glowImage:IsA("ImageLabel") then
-                    local ghost = glowImage:Clone()
-                    glowImage:Destroy()
-                    ghost.Parent = gui
-                    Tween(ghost, TweenInfo.new(UNLOAD_LEAD + sweep * 0.7, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut), {
-                        ImageTransparency = 1,
-                    })
-                end
-
-                local function arrival(px: number): number
-                    return UNLOAD_LEAD + sweepTime((px + soft) / span) * sweep
-                end
-
-                local entries = collectText(main)
-                for _, entry in ipairs(entries) do
-                    local hit = arrival(entry.x + PAD)
-                    entry.start = math.max(hit - 0.42, 0)
-                    entry.span = 0.3
-                    entry.stop = hit + 0.4
-                end
-
-                local dust = newDust(gui, 5)
-                local stage, mask = nil, nil
-                local elapsed, textClock, budget, lastFront = 0, 0, 0, -soft
-
-                while true do
-                    local dt = RunService.Heartbeat:Wait()
-                    elapsed += math.min(dt, 1 / 30)
-
-                    textClock += dt
-                    if textClock >= TEXT_RATE then
-                        textClock = 0
-                        for _, entry in ipairs(entries) do
-                            if not entry.done and elapsed > entry.stop then
-                                entry.done = true
-                            end
-                        end
-                        stepText(entries, elapsed, random, true)
-                    end
-
-                    if elapsed >= UNLOAD_LEAD then
-                        if not stage then
-                            for _, shadow in ipairs(shadows) do
-                                pcall(function()
-                                    (shadow :: any).Transparency = 1
-                                end)
-                            end
-                            stage = Create("CanvasGroup", {
-                                Name = "UnloadStage",
-                                BackgroundTransparency = 1,
-                                BorderSizePixel = 0,
-                                Position = UDim2.fromOffset(x - PAD, y - PAD),
-                                Size = UDim2.fromOffset(stageW, h + PAD * 2),
-                                Parent = gui,
-                            })
-                            mask = Create("UIGradient", { Parent = stage })
-                            main.Parent = stage
-                            main.Position = UDim2.fromOffset(PAD, PAD)
-                        end
-
-                        local p = math.min((elapsed - UNLOAD_LEAD) / sweep, 1)
-                        local front = -soft + span * sweepEase(p)
-                        setMask(mask, front, soft, stageW, false)
-
-                        budget = math.min(budget + (front - lastFront) / span * total, 40)
-                        lastFront = front
-                        while budget >= 1 do
-                            budget -= 1
-                            local gx = x - PAD + front + random:NextNumber(-soft, soft) * 0.5
-                            if gx > x - 2 and gx < x + w + 2 then
-                                dust.emit(grain(random, palette, SCATTER, elapsed, random:NextNumber(0.7, 1.4),
-                                    gx, y + random:NextNumber(0, h),
-                                    -random:NextNumber(40, 210), random:NextNumber(-150, 20),
-                                    random:NextNumber(2, 5.5), random:NextNumber(0.55, 1), random:NextNumber(6, 20)))
-                            end
-                        end
-
-                        if p >= 1 and stage.Visible then
-                            stage.Visible = false
-                        end
-                    end
-
-                    dust.step(elapsed)
-                    if elapsed >= finishAt and (#dust.live == 0 or elapsed > finishAt + 1.5) then
-                        break
-                    end
-                end
-            end)
-            if not ok then
-                warn("[Nexo] unload animation failed: " .. tostring(err))
-            end
-            teardown()
+        -- floats, keybind list, tooltip: nothing to break up, they just fade
+        local layer = self._stage and self._stage.layer
+        local extras = Create("CanvasGroup", {
+            Name = "UnloadFade",
+            BackgroundTransparency = 1,
+            Size = UDim2.fromScale(1, 1),
+            ZIndex = 2,
+            Parent = gui,
+        })
+        pcall(function()
+            (extras :: any).Interactable = false
         end)
+        for _, child in ipairs(gui:GetChildren()) do
+            if child:IsA("GuiObject") and child.ZIndex >= 2 and child ~= extras and child ~= layer then
+                child.Parent = extras
+            end
+        end
+        Tween(extras, UNLOAD_FADE, { GroupTransparency = 1 })
+
+        local wasShown = self._shown and self.Main.Visible
+        self._shown = false
+        if run then
+            run.dir, run.onDone = -1, teardown
+        elseif wasShown then
+            self:_dust(false, 1, teardown)
+        else
+            task.delay(UNLOAD_FADE.Time + 0.03, teardown)
+        end
     end
 end
 
 function Window:SetTitle(text: string)
-	self.TitleLabel.Text = text
+    self.TitleLabel.Text = text
 end
 
 -- config system
@@ -3870,13 +3627,6 @@ local function ensureFolder()
     if canUseFiles() and not isfolder(CONFIG_FOLDER) then
         makefolder(CONFIG_FOLDER)
     end
-end
-
-local function colorToHex(c: Color3): string
-    return string.format("#%02x%02x%02x",
-        math.floor(c.R * 255 + 0.5),
-        math.floor(c.G * 255 + 0.5),
-        math.floor(c.B * 255 + 0.5))
 end
 
 local function hexToColor(hex: string): Color3?
@@ -3900,7 +3650,7 @@ function Window:_serializeFlags()
             if kind == "keybind" and typeof(value) == "EnumItem" then
                 value = value.Name
             elseif kind == "colorpicker" and typeof(value) == "Color3" then
-                value = colorToHex(value)
+                value = ToHex(value)
             end
             local entry = { kind = kind, value = value }
             if kind == "keybind" and api.GetMode then
@@ -4227,7 +3977,6 @@ function Window:LoadAutoloadConfig(): boolean
     return true
 end
 
-
 function Window:ResetConfig()
     for _, api in pairs(self._flags or {}) do
         if api._defaultValue ~= nil then
@@ -4298,7 +4047,7 @@ function Window:_themeData(): {[string]: any}
     local out = {}
     for k, v in pairs(source) do
         if typeof(v) == "Color3" then
-            out[k] = colorToHex(v)
+            out[k] = ToHex(v)
         elseif type(v) == "number" then
             out[k] = math.floor(v * 1000 + 0.5) / 1000
         end
@@ -4332,7 +4081,7 @@ function Window:_applyThemeData(data: {[string]: any}): number
                 target[key] = color
                 count += 1
                 local now = current[key]
-                if typeof(now) ~= "Color3" or colorToHex(now) ~= colorToHex(color) then
+                if typeof(now) ~= "Color3" or ToHex(now) ~= ToHex(color) then
                     changed = true
                 end
             end
@@ -4387,7 +4136,6 @@ function Window:ImportTheme(json: string): boolean
     return true
 end
 
-
 -- keybind list
 
 function Window:_ensureKeybindList()
@@ -4404,7 +4152,6 @@ function Window:_ensureKeybindList()
         AutomaticSize = Enum.AutomaticSize.Y,
         BackgroundColor3 = theme.GradientBottom,
         BackgroundTransparency = 0.04,
-        BorderSizePixel = 0,
         Position = UDim2.new(1, -16, 0.5, 0),
         Size = UDim2.fromOffset(210, 0),
         Visible = false,
@@ -4423,13 +4170,7 @@ function Window:_ensureKeybindList()
         SortOrder = Enum.SortOrder.LayoutOrder,
         Parent = frame,
     })
-    Create("UIPadding", {
-        PaddingTop = UDim.new(0, 8),
-        PaddingBottom = UDim.new(0, 8),
-        PaddingLeft = UDim.new(0, 12),
-        PaddingRight = UDim.new(0, 10),
-        Parent = frame,
-    })
+    Pad(frame, 8, 10, 8, 12)
 
     local header = Create("Frame", {
         Name = "Header",
@@ -4472,7 +4213,6 @@ function Window:_ensureKeybindList()
         Name = "Divider",
         BackgroundColor3 = theme.Stroke,
         BackgroundTransparency = 0.92,
-        BorderSizePixel = 0,
         LayoutOrder = 1,
         Size = UDim2.new(1, 0, 0, 1),
         Parent = frame,
@@ -4512,7 +4252,7 @@ function Window:_refreshKeybindList()
             TextColor3 = theme.PrimaryText,
             TextSize = 12,
             TextXAlignment = Enum.TextXAlignment.Left,
-            TextTruncate = Enum.TextTruncate.AtEnd,
+            Fit = true,
             Parent = row,
         })
         self:_track(label, "TextColor3", "PrimaryText")
@@ -4522,7 +4262,6 @@ function Window:_refreshKeybindList()
             AutomaticSize = Enum.AutomaticSize.X,
             BackgroundColor3 = theme.HoverColor,
             BackgroundTransparency = 0.92,
-            BorderSizePixel = 0,
             Position = UDim2.new(1, 0, 0.5, 0),
             Size = UDim2.fromOffset(0, 18),
             FontFace = Fonts.Mono,
@@ -4532,11 +4271,7 @@ function Window:_refreshKeybindList()
             Parent = row,
         })
         ApplyCorner(chip, 5)
-        Create("UIPadding", {
-            PaddingLeft = UDim.new(0, 6),
-            PaddingRight = UDim.new(0, 6),
-            Parent = chip,
-        })
+        Pad(chip, 0, 6, 0, 6)
         self:_track(chip, "TextColor3", "SecondaryText")
 
         entry.chip = chip
@@ -4591,7 +4326,6 @@ local function BuildHolder(window, parent: Instance, theme, height: number, _wit
         Name = "ComponentHolder",
         BackgroundColor3 = theme.HolderColor,
         BackgroundTransparency = theme.HolderTransparency,
-        BorderSizePixel = 0,
         ClipsDescendants = true,
         Size = UDim2.new(1, 0, 0, height),
         Parent = parent,
@@ -4608,7 +4342,6 @@ local function BuildHolder(window, parent: Instance, theme, height: number, _wit
         Name = "Background",
         BackgroundColor3 = theme.HoverColor,
         BackgroundTransparency = 1,
-        BorderSizePixel = 0,
         Size = UDim2.fromScale(1, 1),
         ZIndex = 0,
         Parent = holder,
@@ -4633,7 +4366,7 @@ local function BuildInfo(window, parent: Instance, theme, title: string, descrip
         TextColor3 = theme.PrimaryText,
         TextSize = 13,
         TextXAlignment = Enum.TextXAlignment.Left,
-        TextTruncate = Enum.TextTruncate.AtEnd,
+        Fit = true,
         RichText = true,
         Parent = parent,
     })
@@ -4649,7 +4382,7 @@ local function BuildInfo(window, parent: Instance, theme, title: string, descrip
         TextColor3 = theme.SecondaryText,
         TextSize = 12,
         TextXAlignment = Enum.TextXAlignment.Left,
-        TextTruncate = Enum.TextTruncate.AtEnd,
+        Fit = true,
         RichText = true,
         Parent = parent,
     })
@@ -4658,9 +4391,8 @@ local function BuildInfo(window, parent: Instance, theme, title: string, descrip
     local function layout()
         local hasDescription = descLabel.Text ~= ""
         descLabel.Visible = hasDescription
-        titleLabel.Position = hasDescription
-            and UDim2.fromOffset(10, 7)
-            or UDim2.fromOffset(10, (ROW_H - 16) / 2)
+        local box: any = titleLabel.Parent
+        box.Position = UDim2.fromOffset(10, hasDescription and 7 or (ROW_H - 16) / 2)
     end
     descLabel:GetPropertyChangedSignal("Text"):Connect(layout)
     layout()
@@ -4681,6 +4413,14 @@ end
 local SCROLL = TweenInfo.new(0.38, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
 local SCROLL_STEP = 84
 
+local BAR_IDLE = 0.9    -- how long the thumb lingers after the last movement
+local BAR_MIN = 28      -- shortest thumb, in pixels
+local WHEEL_LATCH = 0.4 -- a wheel gesture stays with the list it started on this long
+local BAR_NUDGE = TweenInfo.new(0.1, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+
+-- wheel smoothing plus our own bar, the engine one is never drawn. the thumb
+-- shows while the canvas moves or the pointer is on its lane, and bumps against
+-- the end of the lane when the wheel asks for more than there is
 function Window:_addScroll(frame: ScrollingFrame, options: {[string]: any}?)
     local opts = options or {}
     self._scrolls = self._scrolls or {}
@@ -4696,17 +4436,14 @@ function Window:_addScroll(frame: ScrollingFrame, options: {[string]: any}?)
     table.insert(self._scrolls, entry)
 
     frame.ScrollBarThickness = 0
+    frame.ScrollBarImageTransparency = 1
     frame.ScrollingEnabled = self._nativeScroll == true
 
-    local rail: Frame? = nil
-    local links: {RBXScriptConnection} = {}
+    local rail: any = nil
     frame.Destroying:Connect(function()
         local index = table.find(self._scrolls, entry)
         if index then
             table.remove(self._scrolls, index)
-        end
-        for _, link in ipairs(links) do
-            link:Disconnect()
         end
         if rail then
             rail:Destroy()
@@ -4721,9 +4458,9 @@ function Window:_addScroll(frame: ScrollingFrame, options: {[string]: any}?)
         Name = "ScrollRail",
         AnchorPoint = frame.AnchorPoint,
         BackgroundTransparency = 1,
-        BorderSizePixel = 0,
         Position = frame.Position,
         Size = frame.Size,
+        Visible = frame.Visible,
         ZIndex = frame.ZIndex + 5,
         Parent = frame.Parent,
     })
@@ -4731,60 +4468,62 @@ function Window:_addScroll(frame: ScrollingFrame, options: {[string]: any}?)
         Name = "Lane",
         AnchorPoint = Vector2.new(1, 0),
         BackgroundTransparency = 1,
-        BorderSizePixel = 0,
         Position = UDim2.new(1, 0, 0, 4),
-        Size = UDim2.new(0, 9, 1, -8),
-        Text = "",
+        Size = UDim2.new(0, 10, 1, -8),
         Visible = false,
         Parent = rail,
     })
-    local thumb = Create("Frame", {
-        Name = "Thumb",
+    local track = Create("Frame", {
+        Name = "Track",
         AnchorPoint = Vector2.new(1, 0),
         BackgroundColor3 = self._theme.HoverColor,
         BackgroundTransparency = 1,
-        BorderSizePixel = 0,
         Position = UDim2.new(1, -2, 0, 0),
-        Size = UDim2.new(0, 3, 0, 0),
+        Size = UDim2.new(0, 5, 1, 0),
         Parent = lane,
     })
-    ApplyCorner(thumb, 999)
-    self:_track(thumb, "BackgroundColor3", "HoverColor")
+    ApplyCorner(track, 999)
+    self:_track(track, "BackgroundColor3", "HoverColor")
+    -- thumb carries the geometry, grip is the part that is drawn
+    local thumb = Create("Frame", {
+        Name = "Thumb",
+        BackgroundTransparency = 1,
+        Size = UDim2.fromScale(1, 0),
+        Parent = lane,
+    })
+    local grip = Create("Frame", {
+        Name = "Grip",
+        AnchorPoint = Vector2.new(1, 0),
+        BackgroundColor3 = self._theme.HoverColor,
+        BackgroundTransparency = 1,
+        Position = UDim2.new(1, -2, 0, 0),
+        Size = UDim2.new(0, 3, 1, 0),
+        Parent = thumb,
+    })
+    ApplyCorner(grip, 999)
 
-    local shown, lastMove, watching, laneHover = false, 0, false, false
-    local grab = 0
+    local shown, hover, watching = false, false, false
+    local lastMove, grab, nudge = 0, 0, 0
 
     local function paint(info: TweenInfo?)
-        local goal = 1
+        local t = self._theme
+        local busy = entry.dragging or hover
+        local alpha = 1
         if shown then
-            goal = (entry.dragging or laneHover) and 0.4 or 0.72
+            alpha = entry.dragging and 0.15 or (hover and 0.5 or 0.74)
         end
-        Tween(thumb, info or FAST, { BackgroundTransparency = goal })
+        Tween(grip, info or FAST, {
+            BackgroundColor3 = entry.dragging and t.Accent or t.HoverColor,
+            BackgroundTransparency = alpha,
+            Size = UDim2.new(0, busy and 5 or 3, 1, 0),
+        })
+        Tween(track, info or FAST, { BackgroundTransparency = (shown and busy) and 0.94 or 1 })
     end
+    self:_onThemeChanged(grip, function()
+        paint(INSTANT)
+    end)
 
-    local function update(reveal: boolean)
-        local canvas = frame.AbsoluteCanvasSize.Y
-        local view = frame.AbsoluteWindowSize.Y
-        local range = canvas - view
-        local scrollable = view > 0 and range > 1
-        lane.Visible = scrollable
-
-        if not scrollable then
-            if shown then
-                shown = false
-                paint()
-            end
-            return
-        end
-
-        local length = math.clamp(view / canvas, 0.08, 1)
-        local alpha = math.clamp(frame.CanvasPosition.Y / range, 0, 1)
-        thumb.Size = UDim2.new(0, 3, length, 0)
-        thumb.Position = UDim2.new(1, -2, alpha * (1 - length), 0)
-
-        if not reveal then
-            return
-        end
+    local function reveal()
         lastMove = os.clock()
         if not shown then
             shown = true
@@ -4794,79 +4533,110 @@ function Window:_addScroll(frame: ScrollingFrame, options: {[string]: any}?)
             return
         end
         watching = true
-        task.spawn(function()
-            while thumb.Parent and shown and (entry.dragging or laneHover or os.clock() - lastMove < 1) do
-                task.wait(0.2)
+        local function check()
+            if not grip.Parent then
+                return
+            end
+            local rest = BAR_IDLE - (os.clock() - lastMove)
+            if entry.dragging or hover or rest > 0 then
+                task.delay(math.max(rest, 0.2), check)
+                return
             end
             watching = false
-            if shown and thumb.Parent then
+            if shown then
                 shown = false
                 paint(SLOW)
             end
-        end)
+        end
+        task.delay(BAR_IDLE, check)
+    end
+
+    local function update(moved: boolean)
+        local canvas, view = frame.AbsoluteCanvasSize.Y, frame.AbsoluteWindowSize.Y
+        local range = canvas - view
+        local scrollable = view > 0 and range > 1
+        lane.Visible = scrollable
+        if not scrollable then
+            if shown then
+                shown = false
+                paint()
+            end
+            return
+        end
+
+        local length = math.clamp(math.max(view / canvas, BAR_MIN / math.max(lane.AbsoluteSize.Y, 1)), 0, 1)
+        thumb.Size = UDim2.fromScale(1, length)
+        thumb.Position = UDim2.fromScale(0, math.clamp(frame.CanvasPosition.Y / range, 0, 1) * (1 - length))
+        if moved then
+            reveal()
+        end
     end
 
     local function dragTo(pointerY: number)
         local range = frame.AbsoluteCanvasSize.Y - frame.AbsoluteWindowSize.Y
-        local track = lane.AbsoluteSize.Y - thumb.AbsoluteSize.Y
-        if range <= 1 or track <= 0 then
+        local travel = lane.AbsoluteSize.Y - thumb.AbsoluteSize.Y
+        if range <= 1 or travel <= 0 then
             return
         end
-        local alpha = math.clamp((pointerY - grab - lane.AbsolutePosition.Y) / track, 0, 1)
+        local alpha = math.clamp((pointerY - grab - lane.AbsolutePosition.Y) / travel, 0, 1)
         entry.goal = nil
         entry.token += 1
         Tween(frame, INSTANT, { CanvasPosition = Vector2.new(0, alpha * range) })
     end
 
+    -- the wheel hit the end of this list: the thumb leans into the edge and settles back
+    entry.bump = function(direction: number): boolean
+        if not lane.Visible then
+            return false
+        end
+        reveal()
+        nudge += 1
+        local mine = nudge
+        Tween(grip, BAR_NUDGE, { Position = UDim2.new(1, -2, 0, 3 * direction) }).Completed:Once(function()
+            if mine == nudge then
+                Tween(grip, MEDIUM, { Position = UDim2.new(1, -2, 0, 0) })
+            end
+        end)
+        return true
+    end
+
     lane.MouseEnter:Connect(function()
-        laneHover = true
-        update(true)
+        hover = true
+        reveal()
         paint()
     end)
     lane.MouseLeave:Connect(function()
-        laneHover = false
+        hover = false
         lastMove = os.clock()
         paint()
     end)
-    lane.InputBegan:Connect(function(input)
-        if input.UserInputType ~= Enum.UserInputType.MouseButton1
-            and input.UserInputType ~= Enum.UserInputType.Touch then
-            return
-        end
-        local top = thumb.AbsolutePosition.Y
-        local height = thumb.AbsoluteSize.Y
+
+    Drag(lane, function(input)
+        local top, height = thumb.AbsolutePosition.Y, thumb.AbsoluteSize.Y
         local y = input.Position.Y
         grab = (y >= top and y <= top + height) and (y - top) or height / 2
         entry.dragging = true
-        entry.dragInput = input
-        update(true)
+        reveal()
         dragTo(y)
         paint()
+        return true
+    end, function(input)
+        dragTo(input.Position.Y)
+    end, function()
+        entry.dragging = false
+        lastMove = os.clock()
+        paint()
+        if entry.onRelease then
+            entry.onRelease()
+        end
     end)
 
-    table.insert(links, UserInputService.InputChanged:Connect(function(input)
-        if not entry.dragging then
-            return
-        end
-        if input.UserInputType == Enum.UserInputType.MouseMovement or input == entry.dragInput then
-            dragTo(input.Position.Y)
-        end
-    end))
-    table.insert(links, UserInputService.InputEnded:Connect(function(input)
-        if not entry.dragging then
-            return
-        end
-        if input.UserInputType == Enum.UserInputType.MouseButton1 or input == entry.dragInput then
-            entry.dragging = false
-            entry.dragInput = nil
-            lastMove = os.clock()
-            paint()
-            if entry.onRelease then
-                entry.onRelease()
-            end
-        end
-    end))
-
+    local function follow()
+        rail.AnchorPoint, rail.Position, rail.Size, rail.Visible = frame.AnchorPoint, frame.Position, frame.Size, frame.Visible
+    end
+    for _, property in ipairs({ "Position", "Size", "Visible" }) do
+        frame:GetPropertyChangedSignal(property):Connect(follow)
+    end
     frame:GetPropertyChangedSignal("CanvasPosition"):Connect(function()
         update(true)
     end)
@@ -4876,13 +4646,9 @@ function Window:_addScroll(frame: ScrollingFrame, options: {[string]: any}?)
     frame:GetPropertyChangedSignal("AbsoluteWindowSize"):Connect(function()
         update(false)
     end)
-    frame.MouseEnter:Connect(function()
-        update(true)
-    end)
 
     return entry
 end
-
 
 function Window:_scrollBy(entry, delta: number): boolean
     local frame = entry.frame
@@ -4936,16 +4702,12 @@ function Window:_wheel(direction: number)
             break
         end
     end
-
-    if not scope then
-        if not self._shown or self._minimized or self._dialogClose or not within(self.Main) then
-            return
-        end
+    if not scope and (not self._shown or self._minimized or self._dialogClose or not within(self.Main)) then
+        return
     end
 
     local candidates = {}
     local top = -math.huge
-
     for _, entry in ipairs(self._scrolls or {}) do
         local frame = entry.frame
         if within(frame) and IsShown(frame)
@@ -4959,13 +4721,35 @@ function Window:_wheel(direction: number)
             end
         end
     end
-
     table.sort(candidates, function(a, b)
         return Depth(a.frame) > Depth(b.frame)
     end)
 
+    -- ticks in quick succession travel further, long lists don't take forever
+    local now = os.clock()
+    local latch = self._wheelLatch
+    local quick = latch ~= nil and latch.dir == direction and now - latch.at < 0.08
+    local pace = quick and math.min(latch.pace + 0.2, 1.8) or 1
+    local step = direction * SCROLL_STEP * pace
+
+    -- one gesture belongs to the list it started on. at its end the wheel is
+    -- swallowed instead of handed to the page behind, until the wheel rests
+    if latch and now - latch.at < WHEEL_LATCH and table.find(candidates, latch.entry) then
+        latch.at, latch.dir, latch.pace = now, direction, pace
+        if not self:_scrollBy(latch.entry, step) and latch.entry.bump then
+            latch.entry.bump(direction)
+        end
+        return
+    end
+
     for _, entry in ipairs(candidates) do
-        if self:_scrollBy(entry, direction * SCROLL_STEP) then
+        if self:_scrollBy(entry, step) then
+            self._wheelLatch = { entry = entry, at = now, dir = direction, pace = pace }
+            return
+        end
+    end
+    for _, entry in ipairs(candidates) do
+        if entry.bump and entry.bump(direction) then
             return
         end
     end
@@ -4987,7 +4771,6 @@ local function BuildField(window, parent: Instance, theme)
         Name = "Field",
         BackgroundColor3 = theme.HoverColor,
         BackgroundTransparency = 0.94,
-        BorderSizePixel = 0,
         ClipsDescendants = true,
         Parent = parent,
     })
@@ -5069,7 +4852,6 @@ local function WireHeader(window, holder: GuiObject, topBar: GuiObject, bg: Fram
     local clip = Create("Frame", {
         Name = "BackgroundClip",
         BackgroundTransparency = 1,
-        BorderSizePixel = 0,
         ClipsDescendants = true,
         Size = UDim2.new(1, 0, 0, ROW_H),
         ZIndex = 0,
@@ -5135,7 +4917,6 @@ local function WireClick(window, button: GuiButton, bg: Frame)
             AnchorPoint = Vector2.new(0.5, 0.5),
             BackgroundColor3 = window._theme.Accent,
             BackgroundTransparency = 0.8,
-            BorderSizePixel = 0,
             Position = UDim2.fromOffset(point.X, point.Y),
             Size = UDim2.fromOffset(0, 0),
             ZIndex = 0,
@@ -5168,7 +4949,6 @@ function Window:_ensureTooltip()
         AutomaticSize = Enum.AutomaticSize.XY,
         BackgroundColor3 = theme.GradientBottom,
         BackgroundTransparency = 1,
-        BorderSizePixel = 0,
         Size = UDim2.fromOffset(0, 0),
         Visible = false,
         ZIndex = 5000,
@@ -5183,13 +4963,7 @@ function Window:_ensureTooltip()
     Shade(stroke, 0, 0, 0.6)
     self:_track(stroke, "Color", "Stroke")
 
-    Create("UIPadding", {
-        PaddingTop = UDim.new(0, 6),
-        PaddingBottom = UDim.new(0, 7),
-        PaddingLeft = UDim.new(0, 10),
-        PaddingRight = UDim.new(0, 10),
-        Parent = tip,
-    })
+    Pad(tip, 6, 10, 7, 10)
 
     local scale = Create("UIScale", { Scale = 1, Parent = tip })
     tip.AnchorPoint = Vector2.new(0, -0.3)
@@ -5201,7 +4975,6 @@ function Window:_ensureTooltip()
         Size = UDim2.fromOffset(0, 0),
         FontFace = Fonts.Regular,
         RichText = true,
-        Text = "",
         TextColor3 = theme.PrimaryText,
         TextTransparency = 1,
         TextSize = 12,
@@ -5311,7 +5084,7 @@ function Category:AddButton(config: {
     Confirm: boolean?,
     Callback: (() -> ())?,
     })
-    config = config or {}
+    config = table.clone(config or {})
     local window = self._window
     local theme = window._theme
     local holder, bg = BuildHolder(window, self.ContainerScroll, theme, ROW_H, false)
@@ -5333,7 +5106,6 @@ function Category:AddButton(config: {
     local button = Create("TextButton", {
         Name = "Button",
         BackgroundTransparency = 1,
-        Text = "",
         Size = UDim2.fromScale(1, 1),
         ZIndex = 20,
         Parent = holder,
@@ -5408,10 +5180,6 @@ function Category:AddButton(config: {
         end
     end)
 
-    if config.Tooltip then
-        window:AttachTooltip(holder, config.Tooltip)
-    end
-
     local api = {}
     function api:SetTitle(t: string)
         baseTitle = t
@@ -5427,7 +5195,7 @@ function Category:AddButton(config: {
     api._searchTitle = config.Title or "Button"
     api._searchDescription = config.Description or ""
 
-    return self:_register(api)
+    return self:_register(api, config)
 end
 
 -- toggle
@@ -5449,7 +5217,7 @@ function Category:AddToggle(config: {
     Tooltip: string?,
     Callback: ((value: boolean) -> ())?,
     })
-    config = config or {}
+    config = table.clone(config or {})
     local window = self._window
     local theme = window._theme
     local holder, bg = BuildHolder(window, self.ContainerScroll, theme, ROW_H, false)
@@ -5461,7 +5229,6 @@ function Category:AddToggle(config: {
         AnchorPoint = Vector2.new(1, 0.5),
         BackgroundColor3 = theme.Stroke,
         BackgroundTransparency = 0.88,
-        BorderSizePixel = 0,
         Position = UDim2.new(1, -10, 0.5, 0),
         Size = UDim2.fromOffset(34, 20),
         Parent = holder,
@@ -5474,7 +5241,6 @@ function Category:AddToggle(config: {
         Name = "Knob",
         AnchorPoint = Vector2.new(0, 0.5),
         BackgroundColor3 = theme.ToggleKnob,
-        BorderSizePixel = 0,
         Position = UDim2.new(0, 3, 0.5, 0),
         Size = UDim2.fromOffset(14, 14),
         Parent = track,
@@ -5487,7 +5253,6 @@ function Category:AddToggle(config: {
     local button = Create("TextButton", {
         Name = "Button",
         BackgroundTransparency = 1,
-        Text = "",
         Size = UDim2.fromScale(1, 1),
         ZIndex = 20,
         Parent = holder,
@@ -5573,29 +5338,24 @@ function Category:AddToggle(config: {
         table.insert(window:_getToggleGroup(config.Group), api)
     end
 
-    if config.Tooltip then
-        window:AttachTooltip(holder, config.Tooltip)
-    end
-
     if config.Default then
         state = true
         visualUpdate(false)
     end
 
-    return self:_register(api)
+    return self:_register(api, config)
 end
 
 -- separator
 
 function Category:AddSeparator(config: { Text: string? })
-    config = config or {}
+    config = table.clone(config or {})
     local window = self._window
     local theme = window._theme
 
     local holder = Create("Frame", {
         Name = "SeperatorHolder",
         BackgroundTransparency = 1,
-        BorderSizePixel = 0,
         Size = UDim2.new(1, 0, 0, 22),
         Parent = self.ContainerScroll,
     })
@@ -5620,7 +5380,6 @@ function Category:AddSeparator(config: { Text: string? })
         AnchorPoint = Vector2.new(1, 0.5),
         BackgroundColor3 = theme.Stroke,
         BackgroundTransparency = 0.92,
-        BorderSizePixel = 0,
         Position = UDim2.new(1, -10, 0.5, 0),
         Size = UDim2.new(1, -20, 0, 1),
         Parent = holder,
@@ -5645,13 +5404,13 @@ function Category:AddSeparator(config: { Text: string? })
     api._searchTitle = config.Text or "Separator"
     api._searchable = false
 
-    return self:_register(api)
+    return self:_register(api, config)
 end
 
 Category.AddSeperator = Category.AddSeparator
 
 function Category:AddParagraph(config: { Title: string?, Content: string? })
-    config = config or {}
+    config = table.clone(config or {})
     local window = self._window
     local theme = window._theme
 
@@ -5660,7 +5419,6 @@ function Category:AddParagraph(config: { Title: string?, Content: string? })
         AutomaticSize = Enum.AutomaticSize.Y,
         BackgroundColor3 = theme.HolderColor,
         BackgroundTransparency = theme.HolderTransparency,
-        BorderSizePixel = 0,
         Size = UDim2.new(1, 0, 0, 0),
         Parent = self.ContainerScroll,
     })
@@ -5672,13 +5430,7 @@ function Category:AddParagraph(config: { Title: string?, Content: string? })
     Shade(paragraphStroke, 0, 0, 0.8)
     window:_track(paragraphStroke, "Color", "Stroke")
 
-    Create("UIPadding", {
-        PaddingTop = UDim.new(0, 9),
-        PaddingBottom = UDim.new(0, 10),
-        PaddingLeft = UDim.new(0, 10),
-        PaddingRight = UDim.new(0, 10),
-        Parent = holder,
-    })
+    Pad(holder, 9, 10, 10, 10)
     Create("UIListLayout", {
         Padding = UDim.new(0, 3),
         SortOrder = Enum.SortOrder.LayoutOrder,
@@ -5695,7 +5447,7 @@ function Category:AddParagraph(config: { Title: string?, Content: string? })
         TextColor3 = theme.PrimaryText,
         TextSize = 13,
         TextXAlignment = Enum.TextXAlignment.Left,
-        TextTruncate = Enum.TextTruncate.AtEnd,
+        Fit = true,
         RichText = true,
         Visible = (config.Title or "") ~= "",
         Parent = holder,
@@ -5734,7 +5486,7 @@ function Category:AddParagraph(config: { Title: string?, Content: string? })
     api._searchDescription = config.Content or ""
     api._searchable = false
 
-    return self:_register(api)
+    return self:_register(api, config)
 end
 
 -- slider
@@ -5744,75 +5496,125 @@ function Category:AddSlider(config: {
     Description: string?,
     Min: number?,
     Max: number?,
-    Default: number?,
+    Default: (number | {number})?,
+    Range: boolean?,
     Increment: number?,
     Suffix: string?,
     Flag: string?,
     Tooltip: string?,
     Watch: (() -> number)?,
-    Callback: ((value: number) -> ())?,
+    Callback: ((value: number, upper: number?) -> ())?,
     })
-    config = config or {}
+    config = table.clone(config or {})
     local window = self._window
     local theme = window._theme
+    local HANDLE_W, TIP_H, BODY_H, BOX_GAP = 12, 12, 8, 14
 
-    local minValue = config.Min or 0
-    local maxValue = config.Max or 100
+    local minValue, maxValue = config.Min or 0, config.Max or 100
     if maxValue < minValue then
         minValue, maxValue = maxValue, minValue
     end
     if maxValue == minValue then
         maxValue = minValue + 1
     end
-
     local increment = math.abs(config.Increment or 1)
     if increment <= 0 then
         increment = 1
     end
-
     local suffix = config.Suffix or ""
-    local defaultValue = config.Default or minValue
+    local default: any = config.Default
+    local ranged = config.Range == true or type(default) == "table"
+    local precision = math.min(#(string.match(tostring(increment), "%.(%d+)") or ""), 6)
 
-    local holder, background = BuildHolder(window, self.ContainerScroll, theme, 50, false)
+    local function snap(raw: number): number
+        local scale = 10 ^ precision
+        local stepped = math.floor((math.clamp(raw, minValue, maxValue) - minValue) / increment + 0.5) * increment + minValue
+        return math.clamp(math.floor(stepped * scale + 0.5) / scale, minValue, maxValue)
+    end
+
+    local function format(value: number): string
+        if precision <= 0 then
+            return tostring(math.floor(value + 0.5))
+        end
+        return string.format("%." .. precision .. "f", value)
+    end
+
+    -- a single slider is a range whose lower end is pinned to the minimum
+    local lo, hi = minValue, snap(type(default) == "number" and default or minValue)
+    if ranged then
+        local pair = type(default) == "table" and default or {}
+        lo, hi = snap(tonumber(pair[1]) or minValue), snap(tonumber(pair[2]) or maxValue)
+        if lo > hi then
+            lo, hi = hi, lo
+        end
+    end
+    local defaultLo, defaultHi = lo, hi
+
+    local longest = math.max(#format(minValue), #format(maxValue)) + (utf8.len(suffix) or #suffix)
+    local boxW = math.clamp(math.floor(longest * 6.7 + 0.5) + 16, 40, 96)
+    local reserved = ranged and boxW * 2 + BOX_GAP or boxW
+    local rowH = ranged and 60 or 50
+
+    local holder, background = BuildHolder(window, self.ContainerScroll, theme, rowH)
 
     local titleLabel = Create("TextLabel", {
         Name = "SliderTitle",
         BackgroundTransparency = 1,
         Position = UDim2.fromOffset(10, 8),
-        Size = UDim2.new(1, -104, 0, 16),
+        Size = UDim2.new(1, -(reserved + 26), 0, 16),
         FontFace = Fonts.Medium,
         Text = config.Title or "Slider",
         TextColor3 = theme.PrimaryText,
         TextSize = 13,
         TextXAlignment = Enum.TextXAlignment.Left,
-        TextTruncate = Enum.TextTruncate.AtEnd,
         RichText = true,
+        Fit = true,
         Parent = holder,
     })
     window:_track(titleLabel, "TextColor3", "PrimaryText")
 
-    local valueField, setValueFocused = BuildField(window, holder, theme)
-    valueField.Name = "ValueField"
-    valueField.AnchorPoint = Vector2.new(1, 0)
-    valueField.Position = UDim2.new(1, -8, 0, 6)
-    valueField.Size = UDim2.fromOffset(52, 20)
-    valueField.ZIndex = 6
-    local valueStroke = valueField:FindFirstChildOfClass("UIStroke")
-
-    local valueBox = Create("TextBox", {
-        Name = "ValueText",
-        BackgroundTransparency = 1,
-        Size = UDim2.fromScale(1, 1),
-        FontFace = Fonts.Mono,
-        Text = "",
-        TextColor3 = theme.SecondaryText,
-        TextSize = 11,
-        ClearTextOnFocus = false,
-        ZIndex = 6,
-        Parent = valueField,
-    })
-    valueBox:SetAttribute("NexoScramble", true)
-    window:AttachTooltip(valueField, "Click to type an exact value")
+    -- one value box, or one for each end of a range
+    local boxes = {}
+    local function makeBox(name: string, right: number, hint: string)
+        local field, setFocused = BuildField(window, holder, theme)
+        field.Name = "ValueField"
+        field.AnchorPoint = Vector2.new(1, 0)
+        field.Position = UDim2.new(1, -right, 0, 6)
+        field.Size = UDim2.fromOffset(boxW, 20)
+        field.ZIndex = 6
+        local input = Create("TextBox", {
+            Name = "ValueText",
+            BackgroundTransparency = 1,
+            Size = UDim2.fromScale(1, 1),
+            FontFace = Fonts.Mono,
+            TextColor3 = theme.SecondaryText,
+            TextSize = 11,
+            ClearTextOnFocus = false,
+            ZIndex = 6,
+            Parent = field,
+        })
+        window:AttachTooltip(field, hint)
+        boxes[name] = {
+            input = input,
+            stroke = field:FindFirstChildOfClass("UIStroke"),
+            focus = setFocused,
+            editing = false,
+        }
+    end
+    makeBox("hi", 8, ranged and "Upper end, click to type" or "Click to type an exact value")
+    if ranged then
+        makeBox("lo", 8 + boxW + BOX_GAP, "Lower end, click to type")
+        local dash = Create("Frame", {
+            Name = "Dash",
+            AnchorPoint = Vector2.new(0.5, 0.5),
+            BackgroundColor3 = theme.SecondaryText,
+            BackgroundTransparency = 0.45,
+            Position = UDim2.new(1, -(8 + boxW + BOX_GAP / 2), 0, 16),
+            Size = UDim2.fromOffset(6, 1),
+            Parent = holder,
+        })
+        window:_track(dash, "BackgroundColor3", "SecondaryText")
+    end
 
     local descriptionLabel = Create("TextLabel", {
         Name = "SliderDescription",
@@ -5824,8 +5626,8 @@ function Category:AddSlider(config: {
         TextColor3 = theme.SecondaryText,
         TextSize = 12,
         TextXAlignment = Enum.TextXAlignment.Left,
-        TextTruncate = Enum.TextTruncate.AtEnd,
         RichText = true,
+        Fit = true,
         Parent = holder,
     })
     window:_track(descriptionLabel, "TextColor3", "SecondaryText")
@@ -5835,19 +5637,19 @@ function Category:AddSlider(config: {
         AnchorPoint = Vector2.new(0, 1),
         BackgroundTransparency = 1,
         Position = UDim2.new(0, 2, 1, -4),
-        Size = UDim2.new(1, -4, 0, 20),
-        Text = "",
+        Size = UDim2.new(1, -4, 0, ranged and 30 or 20),
         ZIndex = 5,
         Parent = holder,
     })
 
+    -- a range keeps room under the track for its handles and beside it for their width
+    local inset = ranged and HANDLE_W + 4 or 8
     local track = Create("Frame", {
         Name = "Track",
         AnchorPoint = Vector2.new(0, 0.5),
         BackgroundColor3 = theme.SliderEmpty,
-        BorderSizePixel = 0,
-        Position = UDim2.new(0, 8, 0.5, 0),
-        Size = UDim2.new(1, -16, 0, 4),
+        Position = ranged and UDim2.fromOffset(inset, 7) or UDim2.new(0, inset, 0.5, 0),
+        Size = UDim2.new(1, -inset * 2, 0, 4),
         Parent = sliderButton,
     })
     ApplyCorner(track, 999)
@@ -5856,7 +5658,6 @@ function Category:AddSlider(config: {
     local fill = Create("Frame", {
         Name = "SliderFill",
         BackgroundColor3 = theme.Accent,
-        BorderSizePixel = 0,
         Size = UDim2.fromScale(0, 1),
         Parent = track,
     })
@@ -5866,247 +5667,302 @@ function Category:AddSlider(config: {
         fill.BackgroundColor3 = accent
     end)
 
-    local knob = Create("Frame", {
-        Name = "Knob",
-        AnchorPoint = Vector2.new(0.5, 0.5),
-        BackgroundColor3 = theme.ToggleKnobActive,
-        BorderSizePixel = 0,
-        Position = UDim2.fromScale(0, 0.5),
-        Size = UDim2.fromOffset(12, 12),
-        ZIndex = 2,
-        Parent = track,
-    })
-    ApplyCorner(knob, 999)
-    Create("UIStroke", { Color = Color3.fromRGB(0, 0, 0), Transparency = 0.8, Parent = knob })
-    ApplyShadow(knob, 5, 1, 0.6)
-    local knobGlow = AddShadow(knob, {
-        BlurRadius = UDim.new(0, 10),
-        Color = theme.Accent,
-        Transparency = 1,
-        ZIndex = -2,
-    })
-    window:_track(knob, "BackgroundColor3", "ToggleKnobActive")
+    local knob: any, knobGlow: any = nil, nil
+    local handles = {}
+    if ranged then
+        -- text selection handles. each one hangs from its end of the range: a
+        -- straight edge on the value, a slope falling away from the range, a
+        -- square foot to hold. they face apart, so they never cover each other
+        for name, inner in pairs({ lo = 1, hi = 0 }) do
+            local handle = Create("Frame", {
+                Name = "Handle",
+                AnchorPoint = Vector2.new(inner, 0),
+                BackgroundTransparency = 1,
+                Size = UDim2.fromOffset(HANDLE_W, TIP_H + BODY_H),
+                ZIndex = 2,
+                Parent = track,
+            })
+            local tip = Create("Frame", {
+                Name = "Tip",
+                BackgroundColor3 = theme.Accent,
+                Size = UDim2.fromOffset(HANDLE_W, TIP_H),
+                Parent = handle,
+            })
+            -- the square loses the half above its diagonal
+            Create("UIGradient", {
+                Rotation = inner == 1 and 45 or 135,
+                Transparency = NumberSequence.new({
+                    NumberSequenceKeypoint.new(0, 1),
+                    NumberSequenceKeypoint.new(0.47, 1),
+                    NumberSequenceKeypoint.new(0.53, 0),
+                    NumberSequenceKeypoint.new(1, 0),
+                }),
+                Parent = tip,
+            })
+            local body = Create("Frame", {
+                Name = "Body",
+                BackgroundColor3 = theme.Accent,
+                Position = UDim2.fromOffset(0, TIP_H - 1),
+                Size = UDim2.fromOffset(HANDLE_W, BODY_H + 1),
+                Parent = handle,
+            })
+            ApplyCorner(body, 0, 0, 0, 4, 4)
+            ApplyShadow(body, 4, 2, 0.7)
+            handles[name] = {
+                frame = handle,
+                tip = tip,
+                body = body,
+                glow = AddShadow(body, {
+                    BlurRadius = UDim.new(0, 9),
+                    Color = theme.Accent,
+                    Transparency = 1,
+                    ShowBehindParent = false,
+                    ZIndex = -2,
+                }),
+            }
+        end
+    else
+        knob = Create("Frame", {
+            Name = "Knob",
+            AnchorPoint = Vector2.new(0.5, 0.5),
+            BackgroundColor3 = theme.ToggleKnobActive,
+            Position = UDim2.fromScale(0, 0.5),
+            Size = UDim2.fromOffset(12, 12),
+            ZIndex = 2,
+            Parent = track,
+        })
+        ApplyCorner(knob, 999)
+        Create("UIStroke", { Color = Color3.new(0, 0, 0), Transparency = 0.8, Parent = knob })
+        ApplyShadow(knob, 5, 1, 0.6)
+        knobGlow = AddShadow(knob, {
+            BlurRadius = UDim.new(0, 10),
+            Color = theme.Accent,
+            Transparency = 1,
+            ZIndex = -2,
+        })
+        window:_track(knob, "BackgroundColor3", "ToggleKnobActive")
+    end
 
     local function layout()
         local hasDescription = descriptionLabel.Text ~= ""
         descriptionLabel.Visible = hasDescription
-        holder.Size = UDim2.new(1, 0, 0, hasDescription and 64 or 50)
+        holder.Size = UDim2.new(1, 0, 0, hasDescription and rowH + 14 or rowH)
     end
     descriptionLabel:GetPropertyChangedSignal("Text"):Connect(layout)
     layout()
 
     WireHover(window, holder, background)
 
-    local value = minValue
-    local dragging = false
-    local hovering = false
-    local editing = false
-    local activeTouch: InputObject? = nil
-    local connections: {RBXScriptConnection} = {}
+    local held, hovering = false, false
+    local grabbed: string? = nil -- "lo" or "hi" while a handle is held
+    local offset = 0             -- pointer to handle edge, so a grabbed handle does not jump
 
-    local function knobState()
-        local size = dragging and 16 or (hovering and 14 or 12)
+    -- nothing changes size here, a handle that grows under the pointer looks like it slipped
+    local function mood()
         local t = window._theme
-        Tween(knob, FAST, { Size = UDim2.fromOffset(size, size) })
-        Tween(valueBox, FAST, { TextColor3 = (dragging or editing) and t.PrimaryText or t.SecondaryText })
-        if valueStroke then
-            Tween(valueStroke, FAST, {
-                Transparency = editing and 0.45 or ((hovering or dragging) and 0.8 or 1),
-            })
+        if knob then
+            local size = held and 16 or (hovering and 14 or 12)
+            Tween(knob, FAST, { Size = UDim2.fromOffset(size, size) })
+            if knobGlow then
+                knobGlow.Color = t.Accent
+                Tween(knobGlow, FAST, { Transparency = held and 0.35 or (hovering and 0.7 or 1) })
+            end
         end
-        if knobGlow then
-            (knobGlow :: any).Color = t.Accent
-            Tween(knobGlow, FAST, { Transparency = dragging and 0.35 or (hovering and 0.7 or 1) })
+        for name, handle in pairs(handles) do
+            local active = grabbed == name
+            local color = t.Accent:Lerp(Color3.new(1, 1, 1), active and 0.28 or (hovering and 0.1 or 0))
+            Tween(handle.tip, FAST, { BackgroundColor3 = color })
+            Tween(handle.body, FAST, { BackgroundColor3 = color })
+            if handle.glow then
+                handle.glow.Color = t.Accent
+                Tween(handle.glow, FAST, { Transparency = active and 0.4 or (hovering and 0.78 or 1) })
+            end
+        end
+        -- the box of the end being moved lights up with it
+        for name, box in pairs(boxes) do
+            local active = box.editing or (held and (not ranged or grabbed == name))
+            Tween(box.input, FAST, { TextColor3 = active and t.PrimaryText or t.SecondaryText })
+            if box.stroke then
+                Tween(box.stroke, FAST, { Transparency = box.editing and 0.45 or ((hovering or active) and 0.8 or 1) })
+            end
         end
     end
-    window:_onThemeChanged(holder, knobState)
+    window:_onThemeChanged(holder, mood)
 
     holder.MouseEnter:Connect(function()
         hovering = true
-        knobState()
+        mood()
     end)
     holder.MouseLeave:Connect(function()
         hovering = false
-        knobState()
+        mood()
     end)
 
-    local function decimalPlaces(numberValue: number): number
-        local decimal = string.match(tostring(numberValue), "%.(%d+)")
-        return decimal and #decimal or 0
-    end
-
-    local precision = math.min(decimalPlaces(increment), 6)
-
-    local function snap(rawValue: number): number
-        local clamped = math.clamp(rawValue, minValue, maxValue)
-        local stepped = math.floor(((clamped - minValue) / increment) + 0.5) * increment + minValue
-        local multiplier = 10 ^ precision
-        stepped = math.floor(stepped * multiplier + 0.5) / multiplier
-        return math.clamp(stepped, minValue, maxValue)
-    end
-
-    local function formatNumber(numberValue: number): string
-        if precision <= 0 then
-            return tostring(math.floor(numberValue + 0.5))
-        end
-        return string.format("%." .. tostring(precision) .. "f", numberValue)
-    end
-
-    do
-        local longest = math.max(#formatNumber(minValue), #formatNumber(maxValue)) + (utf8.len(suffix) or #suffix)
-        local width = math.clamp(math.floor(longest * 6.7 + 0.5) + 16, 40, 96)
-        valueField.Size = UDim2.fromOffset(width, 20)
-        titleLabel.Size = UDim2.new(1, -(width + 26), 0, 16)
-    end
-
-    local function updateVisual(animate: boolean)
-        local alpha = math.clamp((value - minValue) / (maxValue - minValue), 0, 1)
+    local function render(animate: boolean)
         local info = animate and FAST or INSTANT
-        Tween(fill, info, { Size = UDim2.fromScale(alpha, 1) })
-        Tween(knob, info, { Position = UDim2.fromScale(alpha, 0.5) })
-        if not editing then
-            valueBox.Text = formatNumber(value) .. suffix
+        local span = maxValue - minValue
+        local from, to = (lo - minValue) / span, (hi - minValue) / span
+        Tween(fill, info, { Position = UDim2.fromScale(from, 0), Size = UDim2.fromScale(to - from, 1) })
+        if knob then
+            Tween(knob, info, { Position = UDim2.fromScale(to, 0.5) })
+        else
+            Tween(handles.lo.frame, info, { Position = UDim2.fromScale(from, 0) })
+            Tween(handles.hi.frame, info, { Position = UDim2.fromScale(to, 0) })
+        end
+        for name, box in pairs(boxes) do
+            if not box.editing then
+                box.input.Text = format(name == "lo" and lo or hi) .. suffix
+            end
         end
     end
 
-    local function setValue(newValue: number, silent: boolean?, animate: boolean?)
-        local snapped = snap(newValue)
-        local changed = snapped ~= value
-
-        value = snapped
-        updateVisual(animate == true)
-
-        if changed and not silent and config.Callback then
-            task.spawn(config.Callback, value)
+    local function apply(newLo: number, newHi: number, silent: boolean?, animate: boolean?): boolean
+        newLo, newHi = ranged and snap(newLo) or minValue, snap(newHi)
+        if newLo > newHi then
+            newLo, newHi = newHi, newLo
         end
+        if newLo == lo and newHi == hi then
+            return false
+        end
+        lo, hi = newLo, newHi
+        render(animate == true)
+        if not silent and config.Callback then
+            if ranged then
+                task.spawn(config.Callback, lo, hi)
+            else
+                task.spawn(config.Callback, hi)
+            end
+        end
+        return true
     end
 
-    valueBox.Focused:Connect(function()
-        editing = true
-        setValueFocused(true)
-        valueBox.Text = formatNumber(value)
-        knobState()
-        task.defer(function()
-            if editing and valueBox:IsFocused() then
-                valueBox.SelectionStart = 1
-                valueBox.CursorPosition = #valueBox.Text + 1
+    for name, box in pairs(boxes) do
+        local input = box.input
+        input.Focused:Connect(function()
+            box.editing = true
+            box.focus(true)
+            input.Text = format(name == "lo" and lo or hi)
+            mood()
+            task.defer(function()
+                if box.editing and input:IsFocused() then
+                    input.SelectionStart = 1
+                    input.CursorPosition = #input.Text + 1
+                end
+            end)
+        end)
+        input.FocusLost:Connect(function(enterPressed)
+            box.editing = false
+            box.focus(false)
+            local typed = tonumber((string.gsub(string.gsub(input.Text, ",", "."), "[^%d%.%-]", "")))
+            local done = false
+            if typed then
+                typed = snap(typed)
+                -- the typed number wins, the other end gives way instead of refusing it
+                if name == "lo" then
+                    done = apply(typed, math.max(hi, typed), false, true)
+                else
+                    done = apply(math.min(lo, typed), typed, false, true)
+                end
+            end
+            if not done then
+                render(false)
+            end
+            mood()
+            if enterPressed and name == "lo" then
+                task.defer(function()
+                    boxes.hi.input:CaptureFocus()
+                end)
             end
         end)
-    end)
-    valueBox.FocusLost:Connect(function()
-        editing = false
-        setValueFocused(false)
-        local cleaned = string.gsub(string.gsub(valueBox.Text, ",", "."), "[^%d%.%-]", "")
-        local typed = tonumber(cleaned)
-        if typed then
-            setValue(typed, false, true)
-        else
-            updateVisual(false)
-        end
-        knobState()
-    end)
+    end
 
     WireReset(holder, sliderButton, function()
-        setValue(defaultValue, false, true)
+        apply(defaultLo, defaultHi, false, true)
+    end)
+
+    -- screen x of a value on the track, and back
+    local function edge(value: number): number
+        return track.AbsolutePosition.X + (value - minValue) / (maxValue - minValue) * track.AbsoluteSize.X
+    end
+
+    local function valueAt(x: number): number
+        local width = track.AbsoluteSize.X
+        if width <= 0 then
+            return hi
+        end
+        return snap(minValue + math.clamp((x - track.AbsolutePosition.X) / width, 0, 1) * (maxValue - minValue))
+    end
+
+    local function follow(input: InputObject)
+        local value = valueAt(input.Position.X + offset)
+        if grabbed == "lo" then
+            apply(math.min(value, hi), hi, false, true)
+        else
+            apply(lo, math.max(value, lo), false, true)
+        end
+    end
+
+    Drag(sliderButton, function(input)
+        held, grabbed, offset = true, "hi", 0
+        if ranged then
+            local x = input.Position.X
+            local loX, hiX = edge(lo), edge(hi)
+            local below = input.Position.Y > track.AbsolutePosition.Y + track.AbsoluteSize.Y
+            if below and x <= loX and x >= loX - HANDLE_W - 4 then
+                grabbed, offset = "lo", loX - x
+            elseif below and x >= hiX and x <= hiX + HANDLE_W + 4 then
+                offset = hiX - x
+            elseif x < loX or (x <= hiX and x - loX < hiX - x) then
+                grabbed = "lo" -- a press on the track moves the nearer end there
+            end
+        end
+        mood()
+        follow(input)
+        return true
+    end, follow, function()
+        held, grabbed = false, nil
+        mood()
     end)
 
     local api = {}
-
-    function api:Set(newValue: number, silent: boolean?)
-        if type(newValue) ~= "number" then return end
-        setValue(newValue, silent, true)
+    function api:Set(value: any, silent: boolean?)
+        if ranged then
+            if type(value) == "table" and type(value[1]) == "number" and type(value[2]) == "number" then
+                apply(value[1], value[2], silent, true)
+            end
+        elseif type(value) == "number" then
+            apply(minValue, value, silent, true)
+        end
     end
-    function api:Get(): number
-        return value
+    function api:Get(): any
+        if ranged then
+            return { lo, hi }
+        end
+        return hi
     end
     function api:SetTitle(text: string) titleLabel.Text = text end
     function api:SetDescription(text: string) descriptionLabel.Text = text end
-    function api:SetVisible(visible: boolean) holder.Visible = visible end
-    function api:Destroy()
-        for _, connection in ipairs(connections) do
-            connection:Disconnect()
-        end
-        table.clear(connections)
-        holder:Destroy()
-    end
-
     api._holder = holder
     api._searchTitle = config.Title or "Slider"
-    api._searchDescription = config.Description or ""
-    api._flag = config.Flag
     api._configKind = "slider"
 
-    local function updateFromX(xPosition: number)
-        local width = track.AbsoluteSize.X
-        if width <= 0 then
-            return
-        end
-        local alpha = math.clamp((xPosition - track.AbsolutePosition.X) / width, 0, 1)
-        local target = snap(minValue + alpha * (maxValue - minValue))
-        if target ~= value then
-            setValue(target, false, true)
-        end
-    end
-
-    table.insert(connections, sliderButton.InputBegan:Connect(function(input)
-        if input.UserInputType == Enum.UserInputType.MouseButton1 then
-            dragging = true
-            activeTouch = nil
-            knobState()
-            updateFromX(input.Position.X)
-        elseif input.UserInputType == Enum.UserInputType.Touch then
-            dragging = true
-            activeTouch = input
-            knobState()
-            updateFromX(input.Position.X)
-        end
-    end))
-
-    table.insert(connections, UserInputService.InputChanged:Connect(function(input)
-        if not dragging then
-            return
-        end
-        if input.UserInputType == Enum.UserInputType.MouseMovement and activeTouch == nil then
-            updateFromX(input.Position.X)
-        elseif input.UserInputType == Enum.UserInputType.Touch and input == activeTouch then
-            updateFromX(input.Position.X)
-        end
-    end))
-
-    table.insert(connections, UserInputService.InputEnded:Connect(function(input)
-        if not dragging then
-            return
-        end
-        if input.UserInputType == Enum.UserInputType.MouseButton1 and activeTouch == nil then
-            dragging = false
-            knobState()
-        elseif input.UserInputType == Enum.UserInputType.Touch and input == activeTouch then
-            dragging = false
-            activeTouch = nil
-            knobState()
-        end
-    end))
-
-    if config.Tooltip then
-        window:AttachTooltip(holder, config.Tooltip)
-    end
-
-    setValue(defaultValue, true, false)
-
-    if config.Watch then
-        table.insert(connections, RunService.Heartbeat:Connect(function()
-            if dragging or editing then return end
+    if config.Watch and not ranged then
+        local watch = RunService.Heartbeat:Connect(function()
+            if held or boxes.hi.editing then
+                return
+            end
             local ok, current = pcall(config.Watch)
             if ok and type(current) == "number" then
-                local snapped = snap(current)
-                if snapped ~= value then
-                    setValue(snapped, true, true)
-                end
+                apply(minValue, current, true, true)
             end
-        end))
+        end)
+        holder.Destroying:Connect(function()
+            watch:Disconnect()
+        end)
     end
 
-    return self:_register(api)
+    render(false)
+    return self:_register(api, config)
 end
 
 -- input
@@ -6121,7 +5977,7 @@ function Category:AddInput(config: {
     Tooltip: string?,
     Callback: ((text: string) -> ())?,
     })
-    config = config or {}
+    config = table.clone(config or {})
     local window = self._window
     local theme = window._theme
     local holder, bg = BuildHolder(window, self.ContainerScroll, theme, ROW_H, false)
@@ -6187,11 +6043,7 @@ function Category:AddInput(config: {
         end
     end)
 
-    if config.Tooltip then
-        window:AttachTooltip(holder, config.Tooltip)
-    end
-
-    return self:_register(api)
+    return self:_register(api, config)
 end
 
 -- keybind
@@ -6246,7 +6098,6 @@ function Window:_openMenu(anchor: GuiObject, items: {{[string]: any}})
         Name = "Menu",
         Active = true,
         BackgroundColor3 = theme.GradientBottom,
-        BorderSizePixel = 0,
         GroupTransparency = 1,
         Size = UDim2.fromOffset(WIDTH, #items * ROW + math.max(#items - 1, 0) * 2 + 8),
         ZIndex = 4000,
@@ -6256,13 +6107,7 @@ function Window:_openMenu(anchor: GuiObject, items: {{[string]: any}})
     local stroke = Create("UIStroke", { Color = theme.Stroke, Transparency = 0.86, Parent = frame })
     Shade(stroke, 0, 0, 0.6)
     local scale = Create("UIScale", { Scale = 0.95, Parent = frame })
-    Create("UIPadding", {
-        PaddingTop = UDim.new(0, 4),
-        PaddingBottom = UDim.new(0, 4),
-        PaddingLeft = UDim.new(0, 4),
-        PaddingRight = UDim.new(0, 4),
-        Parent = frame,
-    })
+    Pad(frame, 4, 4, 4, 4)
     Create("UIListLayout", {
         Padding = UDim.new(0, 2),
         SortOrder = Enum.SortOrder.LayoutOrder,
@@ -6277,10 +6122,8 @@ function Window:_openMenu(anchor: GuiObject, items: {{[string]: any}})
             Name = "Item",
             BackgroundColor3 = selected and theme.Accent or theme.HoverColor,
             BackgroundTransparency = idle,
-            BorderSizePixel = 0,
             LayoutOrder = index,
             Size = UDim2.new(1, 0, 0, ROW),
-            Text = "",
             Parent = frame,
         })
         ApplyCorner(row, 6)
@@ -6368,7 +6211,7 @@ function Category:AddKeybind(config: {
     ChangedCallback: ((key: Enum.KeyCode) -> ())?,
     ModeChanged: ((mode: string) -> ())?,
     })
-    config = config or {}
+    config = table.clone(config or {})
     local window = self._window
     local theme = window._theme
     local holder, bg = BuildHolder(window, self.ContainerScroll, theme, ROW_H, false)
@@ -6403,7 +6246,6 @@ function Category:AddKeybind(config: {
         AutomaticSize = Enum.AutomaticSize.X,
         BackgroundColor3 = theme.HoverColor,
         BackgroundTransparency = 0.95,
-        BorderSizePixel = 0,
         LayoutOrder = 2,
         Size = UDim2.fromOffset(0, 24),
         FontFace = Fonts.Medium,
@@ -6415,11 +6257,7 @@ function Category:AddKeybind(config: {
         Parent = cluster,
     })
     ApplyCorner(modeTag, 6)
-    Create("UIPadding", {
-        PaddingLeft = UDim.new(0, 8),
-        PaddingRight = UDim.new(0, canSwitch and 22 or 8),
-        Parent = modeTag,
-    })
+    Pad(modeTag, 0, canSwitch and 22 or 8, 0, 8)
     window:_track(modeTag, "TextColor3", "SecondaryText")
     window:_track(modeTag, "BackgroundColor3", "HoverColor")
 
@@ -6441,22 +6279,16 @@ function Category:AddKeybind(config: {
         AutomaticSize = Enum.AutomaticSize.X,
         BackgroundColor3 = theme.HoverColor,
         BackgroundTransparency = 0.93,
-        BorderSizePixel = 0,
         LayoutOrder = 3,
         Size = UDim2.fromOffset(0, 24),
         FontFace = Fonts.Mono,
-        Text = "",
         TextColor3 = theme.SecondaryText,
         TextSize = 12,
         ZIndex = 5,
         Parent = cluster,
     })
     ApplyCorner(chip, 6)
-    Create("UIPadding", {
-        PaddingLeft = UDim.new(0, 8),
-        PaddingRight = UDim.new(0, 8),
-        Parent = chip,
-    })
+    Pad(chip, 0, 8, 0, 8)
     Create("UISizeConstraint", { MinSize = Vector2.new(28, 24), Parent = chip })
     local chipStroke = Create("UIStroke", {
         ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
@@ -6718,14 +6550,9 @@ function Category:AddKeybind(config: {
         holder:Destroy()
     end
 
-    if config.Tooltip then
-        window:AttachTooltip(holder, config.Tooltip)
-    end
-
     render(false)
-    return self:_register(api)
+    return self:_register(api, config)
 end
-
 
 -- dropdown
 
@@ -6740,7 +6567,7 @@ function Category:AddDropdown(config: {
     Tooltip: string?,
     Callback: ((selected: any) -> ())?,
     })
-    config = config or {}
+    config = table.clone(config or {})
     local window = self._window
     local theme = window._theme
     local provider = type(config.Values) == "function" and config.Values or nil
@@ -6758,7 +6585,6 @@ function Category:AddDropdown(config: {
     local topBar = Create("Frame", {
         Name = "TopBar",
         BackgroundTransparency = 1,
-        BorderSizePixel = 0,
         Size = UDim2.new(1, 0, 0, ROW_H),
         Parent = holder,
     })
@@ -6783,11 +6609,10 @@ function Category:AddDropdown(config: {
         Position = UDim2.new(1, -32, 0.5, 0),
         Size = UDim2.fromOffset(100, 16),
         FontFace = Fonts.Regular,
-        Text = "",
         TextColor3 = theme.SecondaryText,
         TextSize = 12,
         TextXAlignment = Enum.TextXAlignment.Right,
-        TextTruncate = Enum.TextTruncate.AtEnd,
+        Fit = true,
         Parent = topBar,
     })
     window:_track(valueLabel, "TextColor3", "SecondaryText")
@@ -6795,7 +6620,6 @@ function Category:AddDropdown(config: {
     local topClick = Create("TextButton", {
         Name = "TopClick",
         BackgroundTransparency = 1,
-        Text = "",
         Size = UDim2.fromScale(1, 1),
         ZIndex = 10,
         Parent = topBar,
@@ -6804,7 +6628,6 @@ function Category:AddDropdown(config: {
     local body = Create("Frame", {
         Name = "Body",
         BackgroundTransparency = 1,
-        BorderSizePixel = 0,
         Position = UDim2.fromOffset(0, ROW_H),
         Size = UDim2.new(1, 0, 1, -ROW_H),
         Visible = false,
@@ -6836,7 +6659,6 @@ function Category:AddDropdown(config: {
             FontFace = Fonts.Regular,
             PlaceholderText = "Search...",
             PlaceholderColor3 = theme.SecondaryText,
-            Text = "",
             ClearTextOnFocus = false,
             TextColor3 = theme.PrimaryText,
             TextSize = 12,
@@ -6854,7 +6676,6 @@ function Category:AddDropdown(config: {
         Name = "DropdownScroller",
         Active = true,
         BackgroundTransparency = 1,
-        BorderSizePixel = 0,
         Position = UDim2.fromOffset(0, SEARCH_H),
         Size = UDim2.new(1, 0, 1, -(SEARCH_H + 6)),
         CanvasSize = UDim2.new(0, 0, 0, 0),
@@ -6870,13 +6691,7 @@ function Category:AddDropdown(config: {
         SortOrder = Enum.SortOrder.LayoutOrder,
         Parent = scroller,
     })
-    Create("UIPadding", {
-        PaddingTop = UDim.new(0, LIST_PAD),
-        PaddingBottom = UDim.new(0, LIST_PAD),
-        PaddingLeft = UDim.new(0, 8),
-        PaddingRight = UDim.new(0, 8),
-        Parent = scroller,
-    })
+    Pad(scroller, LIST_PAD, 8, LIST_PAD, 8)
 
     local category = self
     window:_addScroll(scroller, {
@@ -7044,10 +6859,8 @@ function Category:AddDropdown(config: {
             Name = "Option",
             BackgroundColor3 = theme.HoverColor,
             BackgroundTransparency = 1,
-            BorderSizePixel = 0,
             LayoutOrder = index,
             Size = UDim2.new(1, 0, 0, OPT_H),
-            Text = "",
             Parent = scroller,
         })
         ApplyCorner(button, 5)
@@ -7063,7 +6876,7 @@ function Category:AddDropdown(config: {
             TextColor3 = theme.SecondaryText,
             TextSize = 13,
             TextXAlignment = Enum.TextXAlignment.Left,
-            TextTruncate = Enum.TextTruncate.AtEnd,
+            Fit = true,
             Parent = button,
         })
 
@@ -7071,7 +6884,6 @@ function Category:AddDropdown(config: {
             Name = "Dot",
             AnchorPoint = Vector2.new(0.5, 0.5),
             BackgroundColor3 = theme.Accent,
-            BorderSizePixel = 0,
             Position = UDim2.new(1, -14, 0.5, 0),
             Size = UDim2.fromOffset(0, 0),
             Parent = button,
@@ -7119,7 +6931,7 @@ function Category:AddDropdown(config: {
         updateValueLabel()
     end
 
-        -- canli liste: dongu yok, sadece acilirken ve RefreshOn sinyallerinde calisir
+    -- live values: no polling, refreshed on open and on RefreshOn signals
     local stale = false
     local refreshQueued = false
 
@@ -7161,7 +6973,7 @@ function Category:AddDropdown(config: {
             stale = false
             rebuild()
         else
-            stale = true -- butonlar acilinca kurulur
+            stale = true -- rows are built when it opens
             updateValueLabel()
         end
         if dropped and not silent then
@@ -7215,7 +7027,12 @@ function Category:AddDropdown(config: {
     function api:Set(value: (string | {string}), silent: boolean?)
         selected = {}
         if type(value) == "table" then
-            for _, v in ipairs(value) do selected[v] = true end
+            for _, v in ipairs(value) do
+                selected[v] = true
+                if not multi then
+                    break
+                end
+            end
         elseif value ~= nil then
             selected[value] = true
         end
@@ -7283,29 +7100,25 @@ function Category:AddDropdown(config: {
         updateValueLabel()
     end
 
-    if config.Tooltip then
-        window:AttachTooltip(topBar, config.Tooltip)
-    end
+    return self:_register(api, config)
+end
 
-    function Category:AddPlayerDropdown(config)
-        config = table.clone(config or {})
-        local includeSelf = config.IncludeSelf == true
-        config.Title = config.Title or "Player"
-        config.Values = function()
-            local names = {}
-            for _, player in ipairs(Players:GetPlayers()) do
-                if includeSelf or player ~= Players.LocalPlayer then
-                    table.insert(names, player.Name)
-                end
+function Category:AddPlayerDropdown(config)
+    config = table.clone(config or {})
+    local includeSelf = config.IncludeSelf == true
+    config.Title = config.Title or "Player"
+    config.Values = function()
+        local names = {}
+        for _, player in ipairs(Players:GetPlayers()) do
+            if includeSelf or player ~= Players.LocalPlayer then
+                table.insert(names, player.Name)
             end
-            table.sort(names)
-            return names
         end
-        config.RefreshOn = { Players.PlayerAdded, Players.PlayerRemoving }
-        return self:AddDropdown(config)
+        table.sort(names)
+        return names
     end
-
-    return self:_register(api)
+    config.RefreshOn = { Players.PlayerAdded, Players.PlayerRemoving }
+    return self:AddDropdown(config)
 end
 
 -- color picker
@@ -7326,7 +7139,7 @@ function Category:AddColorPicker(config: {
     Tooltip: string?,
     Callback: ((color: Color3) -> ())?,
     })
-    config = config or {}
+    config = table.clone(config or {})
     local window = self._window
     local theme = window._theme
     local BODY_H = 240
@@ -7338,7 +7151,6 @@ function Category:AddColorPicker(config: {
     local topBar = Create("Frame", {
         Name = "TopBar",
         BackgroundTransparency = 1,
-        BorderSizePixel = 0,
         Size = UDim2.new(1, 0, 0, ROW_H),
         Parent = holder,
     })
@@ -7360,7 +7172,6 @@ function Category:AddColorPicker(config: {
         Name = "ColorIndicator",
         AnchorPoint = Vector2.new(1, 0.5),
         BackgroundColor3 = default,
-        BorderSizePixel = 0,
         Position = UDim2.new(1, -32, 0.5, 0),
         Size = UDim2.fromOffset(30, 16),
         Parent = topBar,
@@ -7378,7 +7189,6 @@ function Category:AddColorPicker(config: {
     local topClick = Create("TextButton", {
         Name = "TopClick",
         BackgroundTransparency = 1,
-        Text = "",
         Size = UDim2.fromScale(1, 1),
         ZIndex = 10,
         Parent = topBar,
@@ -7387,7 +7197,6 @@ function Category:AddColorPicker(config: {
     local body = Create("Frame", {
         Name = "ColorpickerWindow",
         BackgroundTransparency = 1,
-        BorderSizePixel = 0,
         Position = UDim2.fromOffset(10, ROW_H),
         Size = UDim2.new(1, -20, 0, BODY_H),
         Visible = false,
@@ -7397,17 +7206,14 @@ function Category:AddColorPicker(config: {
     local palette = Create("TextButton", {
         Name = "Palette",
         BackgroundColor3 = Color3.fromRGB(255, 0, 0),
-        BorderSizePixel = 0,
         Position = UDim2.fromOffset(0, 2),
         Size = UDim2.new(1, 0, 0, 120),
-        Text = "",
         Parent = body,
     })
     ApplyCorner(palette, 6)
 
     local whiteGrad = Create("Frame", {
         BackgroundColor3 = Color3.fromRGB(255, 255, 255),
-        BorderSizePixel = 0,
         Size = UDim2.fromScale(1, 1),
         Parent = palette,
     })
@@ -7422,7 +7228,6 @@ function Category:AddColorPicker(config: {
 
     local blackGrad = Create("Frame", {
         BackgroundColor3 = Color3.fromRGB(0, 0, 0),
-        BorderSizePixel = 0,
         Size = UDim2.fromScale(1, 1),
         Parent = palette,
     })
@@ -7440,7 +7245,6 @@ function Category:AddColorPicker(config: {
         Name = "ColorPickerCircle",
         AnchorPoint = Vector2.new(0.5, 0.5),
         BackgroundColor3 = default,
-        BorderSizePixel = 0,
         Size = UDim2.fromOffset(12, 12),
         ZIndex = 6,
         Parent = palette,
@@ -7453,13 +7257,11 @@ function Category:AddColorPicker(config: {
         BackgroundTransparency = 1,
         Position = UDim2.fromOffset(0, 128),
         Size = UDim2.new(1, 0, 0, 20),
-        Text = "",
         Parent = body,
     })
     local hueBar = Create("Frame", {
         AnchorPoint = Vector2.new(0, 0.5),
         BackgroundColor3 = Color3.fromRGB(255, 255, 255),
-        BorderSizePixel = 0,
         Position = UDim2.fromScale(0, 0.5),
         Size = UDim2.new(1, 0, 0, 8),
         Parent = hueHit,
@@ -7481,7 +7283,6 @@ function Category:AddColorPicker(config: {
         Name = "HueKnob",
         AnchorPoint = Vector2.new(0.5, 0.5),
         BackgroundColor3 = Color3.fromRGB(255, 255, 255),
-        BorderSizePixel = 0,
         Position = UDim2.fromScale(0, 0.5),
         Size = UDim2.fromOffset(14, 14),
         ZIndex = 4,
@@ -7494,7 +7295,6 @@ function Category:AddColorPicker(config: {
         Name = "PresetColors",
         Active = true,
         BackgroundTransparency = 1,
-        BorderSizePixel = 0,
         Position = UDim2.fromOffset(0, 154),
         Size = UDim2.new(1, 0, 0, 50),
         CanvasSize = UDim2.new(0, 0, 0, 0),
@@ -7508,11 +7308,7 @@ function Category:AddColorPicker(config: {
         SortOrder = Enum.SortOrder.LayoutOrder,
         Parent = presetScroller,
     })
-    Create("UIPadding", {
-        PaddingTop = UDim.new(0, 1),
-        PaddingLeft = UDim.new(0, 1),
-        Parent = presetScroller,
-    })
+    Pad(presetScroller, 1, 0, 0, 1)
 
     window:_addScroll(presetScroller, { Bar = false })
     local hexLabel = Create("TextLabel", {
@@ -7539,7 +7335,6 @@ function Category:AddColorPicker(config: {
         BackgroundTransparency = 1,
         Size = UDim2.fromScale(1, 1),
         FontFace = Fonts.Mono,
-        Text = "",
         TextColor3 = theme.PrimaryText,
         TextSize = 12,
         ClearTextOnFocus = false,
@@ -7575,10 +7370,7 @@ function Category:AddColorPicker(config: {
         circle.BackgroundColor3 = col
         circle.Position = UDim2.fromScale(s, 1 - v)
         hueKnob.Position = UDim2.fromScale(h, 0.5)
-        hexBox.Text = string.format("#%02x%02x%02x",
-            math.floor(col.R * 255 + 0.5),
-            math.floor(col.G * 255 + 0.5),
-            math.floor(col.B * 255 + 0.5))
+        hexBox.Text = ToHex(col)
 
         if not keepPreset then
             clearSelectedPreset()
@@ -7593,8 +7385,6 @@ function Category:AddColorPicker(config: {
         local btn = Create("TextButton", {
             Name = "Preset" .. i,
             BackgroundColor3 = presetColor,
-            BorderSizePixel = 0,
-            Text = "",
             LayoutOrder = i,
             Parent = presetScroller,
         })
@@ -7726,18 +7516,11 @@ function Category:AddColorPicker(config: {
     end)
     hexBox.FocusLost:Connect(function()
         setHexFocused(false)
-        local hex = string.gsub(hexBox.Text, "#", "")
-        if #hex == 6 then
-            local r = tonumber(string.sub(hex, 1, 2), 16)
-            local g = tonumber(string.sub(hex, 3, 4), 16)
-            local b = tonumber(string.sub(hex, 5, 6), 16)
-            if r and g and b then
-                h, s, v = Color3.fromRGB(r, g, b):ToHSV()
-                updateVisuals(true)
-                return
-            end
+        local typed = hexToColor(hexBox.Text)
+        if typed then
+            h, s, v = typed:ToHSV()
         end
-        updateVisuals(false)
+        updateVisuals(typed ~= nil)
     end)
 
     local api = {}
@@ -7763,12 +7546,8 @@ function Category:AddColorPicker(config: {
     api._flag = config.Flag
     api._configKind = "colorpicker"
 
-    if config.Tooltip then
-        window:AttachTooltip(topBar, config.Tooltip)
-    end
-
     updateVisuals(false)
-    return self:_register(api)
+    return self:_register(api, config)
 end
 
 -- notifications
@@ -7800,6 +7579,16 @@ function Window:Notify(config: {
     local actions = config.Actions or {}
     local hasActions = #actions > 0
 
+    local key = table.concat({ tostring(config.Type or "Info"), tostring(config.Title), tostring(config.Content) }, "\0")
+    if not hasActions then
+        for _, other in ipairs(self._notifs or {}) do
+            if other.key == key then
+                other.bump()
+                return other.api
+            end
+        end
+    end
+
     self._notifyOrder = (self._notifyOrder or 0) + 1
     self._notifs = self._notifs or {}
 
@@ -7820,7 +7609,6 @@ function Window:Notify(config: {
     local slot = Create("Frame", {
         Name = "NotificationSlot",
         BackgroundTransparency = 1,
-        BorderSizePixel = 0,
         ClipsDescendants = true,
         LayoutOrder = self._notifyOrder,
         Size = UDim2.fromOffset(slotW, 0),
@@ -7832,7 +7620,6 @@ function Window:Notify(config: {
         Active = true,
         BackgroundColor3 = theme.GradientBottom,
         BackgroundTransparency = 0.02,
-        BorderSizePixel = 0,
         Position = UDim2.fromOffset(hiddenX, ROOM_T),
         Size = UDim2.fromOffset(WIDTH, 42),
         Parent = slot,
@@ -7850,27 +7637,42 @@ function Window:Notify(config: {
     local stroke = Create("UIStroke", { Color = theme.Stroke, Transparency = 0.9, Parent = card })
     Shade(stroke, 0, 0, 0.6)
 
+    local wash = Create("Frame", {
+        Name = "Wash",
+        BackgroundColor3 = tint,
+        Size = UDim2.fromScale(1, 1),
+        ZIndex = 0,
+        Parent = card,
+    })
+    ApplyCorner(wash, 10)
+    Shade(wash, 0, 0.86, 1, 0)
+
     if hasIcon then
-        local iconChip = Create("Frame", {
+        local chip = Create("Frame", {
             Name = "IconChip",
+            AnchorPoint = Vector2.new(0.5, 0.5),
             BackgroundColor3 = tint,
             BackgroundTransparency = 0.86,
-            BorderSizePixel = 0,
-            Position = UDim2.fromOffset(9, 8),
+            Position = UDim2.fromOffset(22, 21),
             Size = UDim2.fromOffset(26, 26),
             Parent = card,
         })
-        ApplyCorner(iconChip, 8)
-
+        ApplyCorner(chip, 8)
         Create("ImageLabel", {
             Name = "Icon",
+            AnchorPoint = Vector2.new(0.5, 0.5),
             BackgroundTransparency = 1,
-            Position = UDim2.fromOffset(14, 13),
+            Position = UDim2.fromScale(0.5, 0.5),
             Size = UDim2.fromOffset(16, 16),
             Image = iconImage,
             ImageColor3 = tint,
-            Parent = card,
+            Parent = chip,
         })
+        -- the icon lands a beat after the card does
+        local pop = Create("UIScale", { Scale = 0.4, Parent = chip })
+        task.delay(0.18, function()
+            Tween(pop, POP, { Scale = 1 })
+        end)
     end
 
     local title = Create("TextLabel", {
@@ -7883,7 +7685,7 @@ function Window:Notify(config: {
         TextColor3 = theme.PrimaryText,
         TextSize = 13,
         TextXAlignment = Enum.TextXAlignment.Left,
-        TextTruncate = Enum.TextTruncate.AtEnd,
+        Fit = true,
         Parent = card,
     })
 
@@ -7920,30 +7722,24 @@ function Window:Notify(config: {
     height = math.clamp(height, 42, 320)
     card.Size = UDim2.fromOffset(WIDTH, height)
 
-    local timerTween: Tween? = nil
+    local timerBar: any = nil
+    local timerTween: any = nil
     if not persistent then
-        local timerBar = Create("Frame", {
+        timerBar = Create("Frame", {
             Name = "Timer",
             AnchorPoint = Vector2.new(0, 1),
             BackgroundColor3 = tint,
             BackgroundTransparency = 0.2,
-            BorderSizePixel = 0,
             Position = UDim2.new(0, 10, 1, 0),
             Size = UDim2.new(1, -20, 0, 2),
             Parent = card,
         })
         ApplyCorner(timerBar, 999)
-
-        timerTween = TweenService:Create(timerBar,
-            TweenInfo.new(duration, Enum.EasingStyle.Linear),
-            { Size = UDim2.new(0, 0, 0, 2) }
-        )
     end
 
     local clickBtn = Create("TextButton", {
         Name = "ClickToClose",
         BackgroundTransparency = 1,
-        Text = "",
         Size = UDim2.fromScale(1, 1),
         ZIndex = 10,
         Parent = card,
@@ -8022,7 +7818,6 @@ function Window:Notify(config: {
                 AutomaticSize = Enum.AutomaticSize.X,
                 BackgroundColor3 = primary and tint or theme.HoverColor,
                 BackgroundTransparency = idle,
-                BorderSizePixel = 0,
                 LayoutOrder = i,
                 Size = UDim2.fromOffset(0, 26),
                 FontFace = Fonts.Medium,
@@ -8042,11 +7837,7 @@ function Window:Notify(config: {
                     ShowBehindParent = false,
                 })
             end
-            Create("UIPadding", {
-                PaddingLeft = UDim.new(0, 11),
-                PaddingRight = UDim.new(0, 11),
-                Parent = button,
-            })
+            Pad(button, 0, 11, 0, 11)
 
             button.MouseEnter:Connect(function()
                 Tween(button, FAST, { BackgroundTransparency = primary and 0.14 or 0.86 })
@@ -8095,13 +7886,58 @@ function Window:Notify(config: {
         Tween(closeBtn, FAST, { ImageTransparency = 1 })
     end)
 
-    if timerTween then
-        timerTween.Completed:Once(function(state)
+    local function startTimer()
+        if not timerBar then
+            return
+        end
+        if timerTween then
+            timerTween:Cancel()
+        end
+        timerBar.Size = UDim2.new(1, -20, 0, 2)
+        local tween = TweenService:Create(timerBar, TweenInfo.new(duration, Enum.EasingStyle.Linear), {
+            Size = UDim2.new(0, 0, 0, 2),
+        })
+        timerTween = tween
+        tween.Completed:Once(function(state)
             if state == Enum.PlaybackState.Completed then
                 dismiss()
             end
         end)
-        timerTween:Play()
+        tween:Play()
+    end
+    startTimer()
+
+    -- the same message again restarts this card instead of stacking a copy
+    local repeats = 1
+    local badge: any, badgeScale: any = nil, nil
+    entry.key = key
+    entry.bump = function()
+        repeats += 1
+        if not badge then
+            badge = Create("TextLabel", {
+                Name = "Count",
+                AnchorPoint = Vector2.new(1, 0.5),
+                AutomaticSize = Enum.AutomaticSize.X,
+                BackgroundColor3 = tint,
+                Position = UDim2.new(1, -10, 0, 0),
+                Size = UDim2.fromOffset(0, 16),
+                FontFace = Fonts.Bold,
+                TextColor3 = Color3.new(1, 1, 1),
+                TextSize = 10,
+                ZIndex = 13,
+                Parent = card,
+            })
+            ApplyCorner(badge, 999)
+            Pad(badge, 0, 6, 0, 6)
+            badgeScale = Create("UIScale", { Parent = badge })
+        end
+        badge.Text = "x" .. repeats
+        badgeScale.Scale = 1.35
+        Tween(badgeScale, POP, { Scale = 1 })
+        stroke.Color = tint
+        stroke.Transparency = 0.35
+        Tween(stroke, SLOW, { Color = self._theme.Stroke, Transparency = 0.9 })
+        startTimer()
     end
 
     table.insert(self._notifs, entry)
@@ -8111,11 +7947,11 @@ function Window:Notify(config: {
 
     local api = {}
     function api:Close() dismiss() end
+    entry.api = api
     function api:SetTitle(t: string) title.Text = t end
     function api:SetContent(t: string) content.Text = t end
     return api
 end
-
 
 function Window:Dialog(config: {
     Title: string?,
@@ -8133,9 +7969,7 @@ function Window:Dialog(config: {
         Name = "DialogOverlay",
         BackgroundColor3 = Color3.new(0, 0, 0),
         BackgroundTransparency = 1,
-        BorderSizePixel = 0,
         Size = UDim2.fromScale(1, 1),
-        Text = "",
         ZIndex = 500,
         Parent = self.Main,
     })
@@ -8148,25 +7982,18 @@ function Window:Dialog(config: {
         AnchorPoint = Vector2.new(0.5, 0.5),
         AutomaticSize = Enum.AutomaticSize.Y,
         BackgroundColor3 = theme.GradientTop,
-        BorderSizePixel = 0,
         Position = UDim2.new(0.5, 0, 0.5, 10),
         Size = UDim2.fromOffset(320, 0),
         Parent = overlay,
     })
     ApplyCorner(card, 12)
-    ApplyShadow(card, 24, 8, 0.5)
+    Elevate(card, 30, 10, 0.4)
     Shade(card, 0.14)
     local stroke = Create("UIStroke", { Color = theme.Stroke, Transparency = 0.86, Parent = card })
     Shade(stroke, 0, 0, 0.7)
     local scale = Create("UIScale", { Scale = 0.97, Parent = card })
 
-    Create("UIPadding", {
-        PaddingTop = UDim.new(0, 16),
-        PaddingBottom = UDim.new(0, 14),
-        PaddingLeft = UDim.new(0, 16),
-        PaddingRight = UDim.new(0, 16),
-        Parent = card,
-    })
+    Pad(card, 16, 16, 14, 16)
     Create("UIListLayout", {
         Padding = UDim.new(0, 8),
         SortOrder = Enum.SortOrder.LayoutOrder,
@@ -8183,7 +8010,7 @@ function Window:Dialog(config: {
         TextColor3 = theme.TitleText,
         TextSize = 14,
         TextXAlignment = Enum.TextXAlignment.Left,
-        TextTruncate = Enum.TextTruncate.AtEnd,
+        Fit = true,
         Parent = card,
     })
 
@@ -8230,8 +8057,6 @@ function Window:Dialog(config: {
         if self._dialogClose == close then
             self._dialogClose = nil
         end
-        Tween(overlay, FAST, { BackgroundTransparency = 1 })
-        local shrink = Tween(scale, FAST, { Scale = 0.94 })
         Tween(overlay, DIALOG_OUT, { BackgroundTransparency = 1 })
         Tween(scale, DIALOG_OUT, { Scale = 0.97 })
         Tween(card, DIALOG_OUT, {
@@ -8254,7 +8079,6 @@ function Window:Dialog(config: {
             AutomaticSize = Enum.AutomaticSize.X,
             BackgroundColor3 = primary and (info.Color or theme.Accent) or theme.HoverColor,
             BackgroundTransparency = idle,
-            BorderSizePixel = 0,
             LayoutOrder = i,
             Size = UDim2.fromOffset(0, 30),
             FontFace = Fonts.Medium,
@@ -8264,11 +8088,7 @@ function Window:Dialog(config: {
             Parent = row,
         })
         ApplyCorner(button, 8)
-        Create("UIPadding", {
-            PaddingLeft = UDim.new(0, 14),
-            PaddingRight = UDim.new(0, 14),
-            Parent = button,
-        })
+        Pad(button, 0, 14, 0, 14)
         if primary then
             Shade(button, 0.22)
             AddShadow(button, {
@@ -8300,7 +8120,6 @@ function Window:Dialog(config: {
 
     return { Close = close }
 end
-
 
 -- library entry
 
@@ -8341,7 +8160,7 @@ function Window:_navGeometry(side: string)
     local w = self._navCollapsed and SIDE_W_MIN
         or math.clamp(self._navWidth or SIDE_W, SIDE_W_LO, SIDE_W_HI)
     local left = side == "Left"
-    local reserve = w + 8 + NAV_GAP * 2 -- nav + kenar boslugu + tutamac
+    local reserve = w + 8 + NAV_GAP * 2 -- nav + margin + resize handle
 
     return {
         horizontal = false,
@@ -8405,7 +8224,7 @@ function Window:_syncNavControls()
     end
 end
 
--- animate: false = aninda, TweenInfo = o hizla, digerleri = SLOW
+-- animate: false = instant, a TweenInfo = that speed, anything else = SLOW
 function Window:SetNavPosition(side: string, animate: any, preview: boolean?)
     if not NavLayouts[side] or not self._navScroller then
         return
@@ -8494,7 +8313,7 @@ end
 function Window:SetNavCollapsed(collapsed: boolean, animate: boolean?)
     local base = NavLayouts[self._navSide]
     if not base or base.horizontal then
-        collapsed = false 
+        collapsed = false
     end
     collapsed = collapsed == true
 
@@ -8616,6 +8435,27 @@ function Window:FocusSearch()
     end
 end
 
+-- theme of the autoload configs, read before anything is built
+function Window:_savedTheme(): {[string]: any}?
+    if self:_readMeta().configTheme == false then
+        return nil
+    end
+    local merged = nil
+    for _, name in ipairs(self:GetAutoloads()) do
+        local json = self:_readConfig(name)
+        local ok, data = pcall(function()
+            return json and HttpService:JSONDecode(json)
+        end)
+        if ok and type(data) == "table" and type(data.nexo) == "number" and type(data.theme) == "table" then
+            merged = merged or {}
+            for key, value in pairs(data.theme) do
+                merged[key] = value -- later configs win, same as loading them in order
+            end
+        end
+    end
+    return merged
+end
+
 function Nexo.CreateWindow(config: {
     Title: string?,
     Icon: (string | number)?,
@@ -8627,7 +8467,6 @@ function Nexo.CreateWindow(config: {
     })
     config = config or {}
 
-    local __t0 = os.clock()
     local theme = table.clone(DefaultTheme)
     if config.Theme then
         for k, v in pairs(config.Theme) do
@@ -8649,6 +8488,21 @@ function Nexo.CreateWindow(config: {
     self_win._layoutKey = config.Title or "Nexo"
     self_win._layoutReady = false
     self_win._saveLayoutEnabled = config.SaveLayout ~= false
+
+    -- start in the saved colours, the intro must not show the defaults first
+    local boot = self_win:_savedTheme() or {}
+    for key, value in pairs(boot) do
+        local base = DefaultTheme[key]
+        if typeof(base) == "Color3" and type(value) == "string" then
+            theme[key] = hexToColor(value) or theme[key]
+        elseif type(base) == "number" and type(value) == "number" then
+            theme[key] = math.clamp(value, 0, 1)
+        end
+    end
+    local bootOpacity = type(boot.WindowOpacity) == "number" and math.clamp(boot.WindowOpacity, 20, 100) or 97
+    local bootPreset = (type(boot.Preset) == "string" and (ThemePresets[boot.Preset] or boot.Preset == "Custom"))
+        and boot.Preset or "Default"
+
     local function syncScrollMode()
         local last = UserInputService:GetLastInputType()
         local native = last == Enum.UserInputType.Touch
@@ -8681,7 +8535,6 @@ function Nexo.CreateWindow(config: {
         Name = "NotificationsHolder",
         AnchorPoint = Vector2.new(1, 1),
         BackgroundTransparency = 1,
-        BorderSizePixel = 0,
         Position = UDim2.new(1, 0, 1, -12),
         Size = UDim2.new(0, 356, 1, -24),
         Parent = notifyGui,
@@ -8744,7 +8597,6 @@ function Nexo.CreateWindow(config: {
     local fader = Create("CanvasGroup", {
         Name = "Fader",
         BackgroundTransparency = 1,
-        BorderSizePixel = 0,
         Size = UDim2.fromScale(1, 1),
         Visible = false,
         Parent = screenGui,
@@ -8755,8 +8607,7 @@ function Nexo.CreateWindow(config: {
         Name = "Main",
         Active = true,
         BackgroundColor3 = theme.WindowBackground,
-        BackgroundTransparency = 0.03,
-        BorderSizePixel = 0,
+        BackgroundTransparency = 1 - bootOpacity / 100,
         ClipsDescendants = true,
         Position = startPosition,
         Size = defaultSize,
@@ -8783,7 +8634,7 @@ function Nexo.CreateWindow(config: {
         local function follow()
             local p = main.AbsolutePosition - screenGui.AbsolutePosition
             local s = main.AbsoluteSize
-            local fade = main.Parent == fader and fader.GroupTransparency or 0
+            local fade = self_win._veil or 0
             glow.Position = UDim2.fromOffset(p.X - PAD, p.Y - PAD + 12)
             glow.Size = UDim2.fromOffset(s.X + PAD * 2, s.Y + PAD * 2)
             glow.Visible = main.Visible
@@ -8793,7 +8644,6 @@ function Nexo.CreateWindow(config: {
         main:GetPropertyChangedSignal("AbsoluteSize"):Connect(follow)
         main:GetPropertyChangedSignal("Visible"):Connect(follow)
         main.AncestryChanged:Connect(follow)
-        fader:GetPropertyChangedSignal("GroupTransparency"):Connect(follow)
     end
     local mainStroke = Create("UIStroke", { Color = theme.MainStroke, Transparency = 0.9, Parent = main })
     Shade(mainStroke, 0, 0, 0.6)
@@ -8802,10 +8652,9 @@ function Nexo.CreateWindow(config: {
 
     local mainScale = Create("UIScale", { Parent = main })
 
-        local backdrop = Create("CanvasGroup", {
+    local backdrop = Create("CanvasGroup", {
         Name = "Backdrop",
         BackgroundTransparency = 1,
-        BorderSizePixel = 0,
         Size = UDim2.fromScale(1, 1),
         ZIndex = -2,
         Parent = main,
@@ -8815,7 +8664,6 @@ function Nexo.CreateWindow(config: {
     local backdropFill = Create("Frame", {
         Name = "Fill",
         BackgroundTransparency = 1,
-        BorderSizePixel = 0,
         Size = UDim2.new(1, 0, 0, sizeY),
         Parent = backdrop,
     })
@@ -8830,7 +8678,6 @@ function Nexo.CreateWindow(config: {
         local layer = Create("Frame", {
             Name = "AccentWash",
             BackgroundColor3 = theme.Accent,
-            BorderSizePixel = 0,
             Size = UDim2.fromScale(1, 1),
             Parent = backdropFill,
         })
@@ -8858,7 +8705,6 @@ function Nexo.CreateWindow(config: {
     local depth = Create("Frame", {
         Name = "Depth",
         BackgroundColor3 = Color3.new(0, 0, 0),
-        BorderSizePixel = 0,
         Size = UDim2.fromScale(1, 1),
         Parent = backdropFill,
     })
@@ -8954,7 +8800,6 @@ function Nexo.CreateWindow(config: {
     local effectLayer = Create("Frame", {
         Name = "Effects",
         BackgroundTransparency = 1,
-        BorderSizePixel = 0,
         ClipsDescendants = true,
         Size = UDim2.fromScale(1, 1),
         ZIndex = -1,
@@ -8984,7 +8829,6 @@ function Nexo.CreateWindow(config: {
         local frame = Create("Frame", {
             AnchorPoint = Vector2.new(0.5, 0.5),
             BackgroundTransparency = 1,
-            BorderSizePixel = 0,
             Parent = effectLayer,
         })
         local p = { frame = frame, hue = effectRandom:NextNumber() }
@@ -9028,7 +8872,6 @@ function Nexo.CreateWindow(config: {
             p.halo = Create("Frame", {
                 AnchorPoint = Vector2.new(0.5, 0.5),
                 BackgroundTransparency = 1,
-                BorderSizePixel = 0,
                 Position = UDim2.fromScale(0.5, 0.5),
                 Size = UDim2.fromScale(3.6, 3.6),
                 Parent = frame,
@@ -9128,9 +8971,162 @@ function Nexo.CreateWindow(config: {
         end
     end
 
+    -- most effects run on the engine's 2D emitter where the client has one: nothing
+    -- is moved from Lua, and every particle fades in and out by itself. a recipe is
+    -- split over a few emitters, dim slow ones behind brighter quick ones.
+    -- mass: emitter particles that stand in for one of the old frames
+    -- band: how far past the edges they spawn, so the upstream side does not thin out
+    local EMIT = {
+        scale = 1.3, -- the stock dot looks smaller than a frame of the same size
+        list = {},
+        flow = false,
+        fill = 0,
+        recipes = {
+            Particles = {
+                life = { 6, 11 }, speed = { 6, 22 }, spread = 50, size = { 0.75, 2.5 }, alpha = { 0.14, 0.55 },
+                mass = 2.5, band = 0.3,
+            },
+            Snow = {
+                life = { 5, 9 }, speed = { 18, 56 }, spread = 16, size = { 0.75, 3 }, alpha = { 0.2, 0.8 },
+                color = "TitleText", fall = true, mass = 3, band = 0.6,
+            },
+            Embers = {
+                life = { 1.8, 4.2 }, speed = { 30, 80 }, spread = 24, size = { 0.75, 2 }, alpha = { 0.5, 1 },
+                hot = true, glow = true, finish = 0.4, mass = 2.5, band = 0.35,
+            },
+            Stars = {
+                life = { 6, 18 }, speed = { 0, 0 }, spread = 0, size = { 0.5, 1.5 }, alpha = { 0.3, 0.95 },
+                color = "TitleText", flicker = true, mass = 3,
+            },
+            Rain = {
+                life = { 0.55, 0.95 }, speed = { 380, 720 }, spread = 0, size = { 8, 16 }, alpha = { 0.12, 0.42 },
+                icon = "minus", turn = 90, color = "TitleText", fall = true, fade = { 0.1, 0.75 }, mass = 2, band = 0.9,
+            },
+            Bubbles = {
+                life = { 6, 11 }, speed = { 10, 32 }, spread = 20, size = { 3.6, 12 }, alpha = { 0.2, 0.55 },
+                icon = "circle", finish = 1.25, mass = 2, band = 0.4,
+            },
+            Confetti = {
+                life = { 5, 9 }, speed = { 28, 82 }, spread = 34, size = { 2, 3.5 }, alpha = { 0.45, 0.85 },
+                layers = 6, hues = CONFETTI_HUES, fall = true, tumble = true, mass = 2.5, band = 0.8,
+            },
+            Bokeh = {
+                life = { 10, 18 }, speed = { 2, 8 }, spread = 90, size = { 14, 48 }, alpha = { 0.035, 0.1 },
+                fade = { 0.3, 0.6 }, glow = true, mass = 1.5, band = 0.15,
+            },
+        },
+    }
+
+    function EMIT.paint(recipe)
+        local t = self_win._theme
+        local base = t[recipe.color or "Accent"]
+        local _, _, value = t.WindowBackground:ToHSV()
+        for index, emitter in ipairs(EMIT.list) do
+            local color = base
+            if recipe.hues then
+                color = hueShift(base, recipe.hues[(index - 1) % #recipe.hues + 1], 0.55, 0.9)
+            end
+            emitter.Color = recipe.hot
+                and ColorSequence.new(color:Lerp(Color3.fromRGB(255, 236, 200), 0.6), color)
+                or ColorSequence.new(color)
+            emitter.Blend = (recipe.glow and value < 0.5) and 1 or 0 -- light adds up on a dark window only
+        end
+    end
+
+    -- ring and streak come from the icon pack, which is still on its way during a
+    -- first run. nil: ask again later. false: this recipe has to stay on frames
+    function EMIT.skin(recipe): boolean?
+        if not recipe.icon then
+            return true
+        end
+        local image = ResolveIcon(recipe.icon)
+        if string.sub(image, 1, #ICON_MARK) == ICON_MARK then
+            return nil
+        end
+        return image ~= "" and pcall(function()
+            for _, emitter in ipairs(EMIT.list) do
+                emitter.TextureContent = Content.fromUri(image)
+            end
+        end)
+    end
+
+    function EMIT.build(recipe): boolean
+        local point = NumberSequenceKeypoint.new
+        local grow = recipe.icon and 1 or EMIT.scale
+        local finish = recipe.finish or 1
+        local fadeIn, fadeOut = 0.15, 0.65
+        if recipe.fade then
+            fadeIn, fadeOut = recipe.fade[1], recipe.fade[2]
+        end
+
+        local ok = pcall(function()
+            for layer = 1, recipe.layers or 2 do
+                local near = layer % 2 == 0
+                local function part(range): (number, number)
+                    local mid = (range[1] + range[2]) / 2
+                    if near then
+                        return mid, range[2]
+                    end
+                    return range[1], mid
+                end
+                local slow, quick = part(recipe.speed)
+                local small, big = part(recipe.size)
+                local faint, clear = part(recipe.alpha)
+                local size, sizeEnv = (small + big) / 2 * grow, (big - small) / 2 * grow
+                local veil, veilEnv = 1 - (faint + clear) / 2, (clear - faint) / 2
+
+                local fade = { point(0, 1), point(fadeIn, veil, veilEnv), point(fadeOut, veil, veilEnv), point(1, 1) }
+                if recipe.flicker then
+                    -- every keypoint rolls its own value, so each star breathes its own way
+                    fade = { point(0, 1) }
+                    for step = 1, 5 do
+                        table.insert(fade, point(step * 0.2 - 0.1, veil, veilEnv))
+                    end
+                    table.insert(fade, point(1, 1))
+                end
+
+                local emitter: any = Create("ParticleEmitter2D", {
+                    Enabled = false,
+                    EmissionMode = Enum.ParticleEmitter2DEmissionMode.BoundingBox,
+                    EmissionSpread = Vector2.new(0, recipe.band or 0),
+                    LockedToParent = true,
+                    Lifetime = NumberRange.new(recipe.life[1], recipe.life[2]),
+                    -- emitters point up, a negative speed is the way down
+                    Speed = recipe.fall and NumberRange.new(-quick, -slow) or NumberRange.new(slow, quick),
+                    SpreadAngle = recipe.spread,
+                    Size = NumberSequence.new({ point(0, size, sizeEnv), point(1, size * finish, sizeEnv * finish) }),
+                    Transparency = NumberSequence.new(fade),
+                    ZIndex = layer,
+                    Parent = effectLayer,
+                })
+                if recipe.turn then
+                    emitter.Rotation = NumberRange.new(recipe.turn)
+                end
+                if recipe.tumble then
+                    -- spinning and flipping over, the way paper falls
+                    local flips = {}
+                    for step = 0, 8 do
+                        table.insert(flips, point(step / 8, step % 2 == 0 and 0.5 or -0.5))
+                    end
+                    emitter.Rotation = NumberRange.new(0, 360)
+                    emitter.RotSpeed = NumberRange.new(-260, 260)
+                    emitter.Squash = NumberSequence.new(flips)
+                end
+                table.insert(EMIT.list, emitter)
+            end
+            EMIT.paint(recipe)
+        end)
+        if not ok then
+            effectLayer:ClearAllChildren()
+            table.clear(EMIT.list)
+        end
+        return ok
+    end
+
     local function rebuildEffects()
         local name = self_win._effectName
         local spec = EFFECTS[name]
+        local recipe = EMIT.recipes[name]
         local target = 0
         if spec then
             target = math.clamp(
@@ -9143,7 +9139,34 @@ function Nexo.CreateWindow(config: {
         if name ~= effectBuilt then
             effectLayer:ClearAllChildren()
             table.clear(effectPool)
+            table.clear(EMIT.list)
             effectBuilt = name
+            EMIT.flow, EMIT.wait = false, nil
+            -- no emitter on this client, or no texture for the recipe: it stays on frames
+            if recipe and not recipe.off and EMIT.build(recipe) then
+                local skinned = EMIT.skin(recipe)
+                if skinned == nil then
+                    EMIT.wait = recipe
+                elseif not skinned then
+                    effectLayer:ClearAllChildren()
+                    table.clear(EMIT.list)
+                end
+            end
+        end
+
+        if recipe and #EMIT.list > 0 then
+            -- rate times lifetime is how many are in the air at once
+            local share = target * (recipe.mass or 1) * (1 + (recipe.band or 0)) / #EMIT.list
+            local fill = math.floor(share + 0.5)
+            for _, emitter in ipairs(EMIT.list) do
+                emitter.Rate = share / ((recipe.life[1] + recipe.life[2]) / 2)
+                -- a raised density shows now, not a lifetime later
+                if EMIT.flow and fill > EMIT.fill then
+                    emitter:Emit(fill - EMIT.fill)
+                end
+            end
+            EMIT.fill = fill
+            return
         end
 
         for index = #effectPool, target + 1, -1 do
@@ -9164,6 +9187,40 @@ function Nexo.CreateWindow(config: {
     end
 
     self_win:_connect(RunService.Heartbeat, function(dt)
+        if #EMIT.list > 0 then
+            local waiting = EMIT.wait
+            if waiting then
+                local skinned = EMIT.skin(waiting)
+                if skinned == nil then
+                    return
+                end
+                EMIT.wait = nil
+                if not skinned then
+                    waiting.off = true
+                    effectBuilt = nil
+                    rebuildEffects()
+                    return
+                end
+            end
+
+            -- emitters run only while the window is open and standing still, and are
+            -- emptied the moment it moves. they start with the air mostly full: a
+            -- whole burst would also die together, one lifetime later
+            local flow = self_win._shown == true and not self_win._visAnimating
+                and not self_win._minimized and not self_win._minimizeAnimating
+            if flow ~= EMIT.flow then
+                EMIT.flow = flow
+                for _, emitter in ipairs(EMIT.list) do
+                    emitter.Enabled = flow
+                    if flow then
+                        emitter:Emit(math.floor(EMIT.fill * 0.6))
+                    else
+                        emitter:Clear()
+                    end
+                end
+            end
+            return
+        end
         if #effectPool == 0 or not self_win._shown then
             return
         end
@@ -9271,6 +9328,11 @@ function Nexo.CreateWindow(config: {
     end)
 
     self_win:_onThemeChanged(effectLayer, function()
+        local recipe = EMIT.recipes[self_win._effectName]
+        if recipe and #EMIT.list > 0 then
+            EMIT.paint(recipe)
+            return
+        end
         local spec = EFFECTS[self_win._effectName]
         if not spec then
             return
@@ -9330,7 +9392,6 @@ function Nexo.CreateWindow(config: {
         Name = "Topbar",
         Active = true,
         BackgroundTransparency = 1,
-        BorderSizePixel = 0,
         Size = UDim2.new(1, 0, 0, TOPBAR_H),
         Parent = main,
     })
@@ -9339,7 +9400,6 @@ function Nexo.CreateWindow(config: {
         Name = "Sheen",
         BackgroundColor3 = theme.HoverColor,
         BackgroundTransparency = 0.955,
-        BorderSizePixel = 0,
         Size = UDim2.fromScale(1, 1),
         ZIndex = 0,
         Parent = topbar,
@@ -9370,6 +9430,7 @@ function Nexo.CreateWindow(config: {
     end)
 
     local titleX = logoImage ~= "" and 40 or 16
+    local titleText, subtitleText = tostring(config.Title or "Nexo"), tostring(config.Subtitle or "")
 
     local titleLabel = Create("TextLabel", {
         Name = "Title",
@@ -9377,14 +9438,14 @@ function Nexo.CreateWindow(config: {
         Position = UDim2.fromOffset(titleX, 0),
         Size = UDim2.new(1, -(titleX + RIGHT_RESERVED), 1, 0),
         FontFace = Fonts.Bold,
-        Text = config.Title or "Nexo",
+        RichText = true,
         TextColor3 = theme.TitleText,
         TextSize = 14,
         TextXAlignment = Enum.TextXAlignment.Left,
-        TextTruncate = Enum.TextTruncate.AtEnd,
+        TextTruncate = Enum.TextTruncate.AtEnd, -- a clip would cut the text glow
         Parent = topbar,
     })
-    local titleGlow = AddShadow(titleLabel, {
+    local titleGlow: any = AddShadow(titleLabel, {
         Mode = "Text",
         BlurRadius = UDim.new(0, 12),
         Color = theme.Accent,
@@ -9392,11 +9453,28 @@ function Nexo.CreateWindow(config: {
     })
     if titleGlow then
         self_win:_trackAccent(titleGlow, function(accent)
-            (titleGlow :: any).Color = accent
+            titleGlow.Color = accent
         end)
     end
     self_win:_track(titleLabel, "TextColor3", "TitleText")
 
+    local function renderTitle()
+        local text = EscapeRich(titleText)
+        if subtitleText ~= "" then
+            text ..= '  <font size="12" weight="regular" transparency="0.45">' .. EscapeRich(subtitleText) .. "</font>"
+        end
+        titleLabel.Text = text
+    end
+    renderTitle()
+
+    self_win.SetTitle = function(_, text: string)
+        titleText = tostring(text)
+        renderTitle()
+    end
+    self_win.SetSubtitle = function(_, text: string?)
+        subtitleText = tostring(text or "")
+        renderTitle()
+    end
     self_win.SetIcon = function(_, newIcon: (string | number)?)
         local image = ResolveIcon(newIcon)
         local x = image ~= "" and 40 or 16
@@ -9411,13 +9489,12 @@ function Nexo.CreateWindow(config: {
         AnchorPoint = Vector2.new(0, 1),
         BackgroundColor3 = theme.Stroke,
         BackgroundTransparency = 0.94,
-        BorderSizePixel = 0,
         Position = UDim2.fromScale(0, 1),
         Size = UDim2.new(1, 0, 0, 1),
         Parent = topbar,
     })
     self_win:_track(topDivider, "BackgroundColor3", "Stroke")
-        Create("UIGradient", {
+    Create("UIGradient", {
         Transparency = NumberSequence.new({
             NumberSequenceKeypoint.new(0, 1),
             NumberSequenceKeypoint.new(0.08, 0),
@@ -9431,18 +9508,22 @@ function Nexo.CreateWindow(config: {
         Name = "AccentLine",
         AnchorPoint = Vector2.new(0, 1),
         BackgroundColor3 = theme.Accent,
-        BorderSizePixel = 0,
         Position = UDim2.fromScale(0, 1),
-        Size = UDim2.new(0, 240, 0, 1),
+        Size = UDim2.new(1, 0, 0, 1),
         Parent = topbar,
     })
-    Create("UIGradient", {
+    local accentBand = Create("UIGradient", {
+        Offset = Vector2.new(-0.45, 0),
         Transparency = NumberSequence.new({
             NumberSequenceKeypoint.new(0, 1),
-            NumberSequenceKeypoint.new(0.12, 0.2),
+            NumberSequenceKeypoint.new(0.5, 0.1),
             NumberSequenceKeypoint.new(1, 1),
         }),
         Parent = topAccent,
+    })
+    -- the engine runs this one, no script time per frame
+    Tween(accentBand, TweenInfo.new(4.5, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, -1, true), {
+        Offset = Vector2.new(0.45, 0),
     })
     self_win:_trackAccent(topAccent, function(accent)
         topAccent.BackgroundColor3 = accent
@@ -9459,7 +9540,6 @@ function Nexo.CreateWindow(config: {
         local glyph = Create("Frame", {
             AnchorPoint = Vector2.new(0.5, 0.5),
             BackgroundTransparency = 1,
-            BorderSizePixel = 0,
             Position = UDim2.fromScale(0.5, 0.5),
             Size = UDim2.fromOffset(10, 10),
             Parent = maximizeBtn,
@@ -9487,7 +9567,6 @@ function Nexo.CreateWindow(config: {
         AnchorPoint = Vector2.new(1, 0.5),
         BackgroundColor3 = theme.HoverColor,
         BackgroundTransparency = 0.94,
-        BorderSizePixel = 0,
         ClipsDescendants = true,
         Position = UDim2.new(1, -144, 0.5, 0),
         Size = UDim2.fromOffset(SEARCH_W, 26),
@@ -9497,7 +9576,7 @@ function Nexo.CreateWindow(config: {
     ApplyCorner(searchHolder, 999)
     self_win:_track(searchHolder, "BackgroundColor3", "HoverColor")
     local searchStroke = Create("UIStroke", { Color = theme.Accent, Transparency = 1, Parent = searchHolder })
-        local searchGlow = AddShadow(searchHolder, {
+    local searchGlow = AddShadow(searchHolder, {
         BlurRadius = UDim.new(0, 10),
         Color = theme.Accent,
         Transparency = 1,
@@ -9525,7 +9604,6 @@ function Nexo.CreateWindow(config: {
         FontFace = Fonts.Regular,
         PlaceholderText = "Search",
         PlaceholderColor3 = theme.SecondaryText,
-        Text = "",
         ClearTextOnFocus = false,
         TextColor3 = theme.PrimaryText,
         TextSize = 12,
@@ -9568,7 +9646,6 @@ function Nexo.CreateWindow(config: {
     local body = Create("Frame", {
         Name = "Body",
         BackgroundTransparency = 1,
-        BorderSizePixel = 0,
         ClipsDescendants = true,
         Position = UDim2.fromOffset(0, TOPBAR_H),
         Size = UDim2.new(1, 0, 1, -TOPBAR_H),
@@ -9579,7 +9656,6 @@ function Nexo.CreateWindow(config: {
         Name = "NavigationScroller",
         BackgroundColor3 = theme.HoverColor,
         BackgroundTransparency = 0.955,
-        BorderSizePixel = 0,
         Position = NavLayouts.Top.navPos,
         Size = NavLayouts.Top.navSize,
         CanvasSize = UDim2.new(0, 0, 0, 0),
@@ -9603,31 +9679,30 @@ function Nexo.CreateWindow(config: {
         Name = "ActivePill",
         BackgroundColor3 = theme.Accent,
         BackgroundTransparency = 1,
-        BorderSizePixel = 0,
         Position = UDim2.fromOffset(0, 3),
         Size = UDim2.fromOffset(0, NAV_H - 6),
         ZIndex = 1,
         Parent = navScroller,
     })
     ApplyCorner(navPill, 8)
-    Shade(navPill, 0, 0, 0.55)
+    Shade(navPill, 0, 0, 0.94)
     self_win._navPillGlow = ApplyShadow(navPill, 14, 0, 1, theme.Accent)
 
     local navPillStroke = Create("UIStroke", { Color = theme.Accent, Transparency = 1, Parent = navPill })
-    Shade(navPillStroke, 0, 0, 0.75)
+    Shade(navPillStroke, 0, 0, 0.9)
 
     local navBar = Create("Frame", {
         Name = "AccentBar",
         AnchorPoint = Vector2.new(0, 0.5),
         BackgroundColor3 = theme.Accent,
         BackgroundTransparency = 1,
-        BorderSizePixel = 0,
         Position = UDim2.new(0, 0, 0.5, 0),
         Size = UDim2.fromOffset(3, 14),
         ZIndex = 2,
         Parent = navPill,
     })
     ApplyCorner(navBar, 999)
+    self_win._navBarGlow = ApplyShadow(navBar, 8, 0, 1, theme.Accent)
 
     self_win._navPill = navPill
     self_win._navPillStroke = navPillStroke
@@ -9640,7 +9715,6 @@ function Nexo.CreateWindow(config: {
         Name = "NavigationContainer",
         AutomaticSize = Enum.AutomaticSize.X,
         BackgroundTransparency = 1,
-        BorderSizePixel = 0,
         Size = UDim2.new(0, 0, 1, 0),
         ZIndex = 2,
         Parent = navScroller,
@@ -9651,18 +9725,11 @@ function Nexo.CreateWindow(config: {
         SortOrder = Enum.SortOrder.LayoutOrder,
         Parent = navContainer,
     })
-    Create("UIPadding", {
-        PaddingTop = UDim.new(0, 3),
-        PaddingBottom = UDim.new(0, 3),
-        PaddingLeft = UDim.new(0, 3),
-        PaddingRight = UDim.new(0, 3),
-        Parent = navContainer,
-    })
+    Pad(navContainer, 3, 3, 3, 3)
 
     local tabHolder = Create("Frame", {
         Name = "TabHolder",
         BackgroundTransparency = 1,
-        BorderSizePixel = 0,
         ClipsDescendants = true,
         Position = NavLayouts.Top.pagePos,
         Size = NavLayouts.Top.pageSize,
@@ -9676,10 +9743,9 @@ function Nexo.CreateWindow(config: {
         Position = UDim2.new(0.5, 0, 0, 40),
         Size = UDim2.new(1, -40, 0, 20),
         FontFace = Fonts.Regular,
-        Text = "",
         TextColor3 = theme.SecondaryText,
         TextSize = 13,
-        TextTruncate = Enum.TextTruncate.AtEnd,
+        Fit = true,
         Visible = false,
         ZIndex = 5,
         Parent = tabHolder,
@@ -9689,7 +9755,6 @@ function Nexo.CreateWindow(config: {
     local settingsPage = Create("Frame", {
         Name = "SettingsTab",
         BackgroundTransparency = 1,
-        BorderSizePixel = 0,
         ClipsDescendants = true,
         Size = UDim2.fromScale(1, 1),
         Visible = false,
@@ -9697,11 +9762,10 @@ function Nexo.CreateWindow(config: {
     })
     self_win._settingsPage = settingsPage
 
-        local dockPreview = Create("Frame", {
+    local dockPreview = Create("Frame", {
         Name = "DockPreview",
         BackgroundColor3 = theme.Accent,
         BackgroundTransparency = 1,
-        BorderSizePixel = 0,
         Position = NavLayouts.Top.navPos,
         Size = NavLayouts.Top.navSize,
         Visible = false,
@@ -9718,7 +9782,6 @@ function Nexo.CreateWindow(config: {
     local resizer = Create("Frame", {
         Name = "ResizeHandles",
         BackgroundTransparency = 1,
-        BorderSizePixel = 0,
         Size = UDim2.fromScale(1, 1),
         ZIndex = 60,
         Parent = main,
@@ -9739,7 +9802,6 @@ function Nexo.CreateWindow(config: {
         Name = "PageCurtain",
         BackgroundColor3 = theme.WindowBackground,
         BackgroundTransparency = 1,
-        BorderSizePixel = 0,
         Size = UDim2.fromScale(1, 1),
         Visible = false,
         ZIndex = 20,
@@ -9752,10 +9814,8 @@ function Nexo.CreateWindow(config: {
     local navToggle = Create("TextButton", {
         Name = "NavToggle",
         BackgroundColor3 = theme.HoverColor,
-        BackgroundTransparency = 0.96,
-        BorderSizePixel = 0,
+        BackgroundTransparency = 1,
         ClipsDescendants = true,
-        Text = "",
         Visible = false,
         ZIndex = 3,
         Parent = body,
@@ -9763,19 +9823,15 @@ function Nexo.CreateWindow(config: {
     ApplyCorner(navToggle, 8)
     self_win:_track(navToggle, "BackgroundColor3", "HoverColor")
 
-    local navToggleStroke = Create("UIStroke", { Color = theme.Stroke, Transparency = 0.94, Parent = navToggle })
-    Shade(navToggleStroke, 0, 0, 0.6)
-    self_win:_track(navToggleStroke, "Color", "Stroke")
-
     local navToggleIcon = Create("ImageLabel", {
         AnchorPoint = Vector2.new(0, 0.5),
         BackgroundTransparency = 1,
         Position = UDim2.new(0, 15, 0.5, 0),
         Size = UDim2.fromOffset(14, 14),
-        ImageTransparency = 0.45,
+        ImageColor3 = theme.IconColor,
+        ImageTransparency = 0.5,
         Parent = navToggle,
     })
-    self_win:_track(navToggleIcon, "ImageColor3", "IconColor")
 
     local navToggleText = Create("TextLabel", {
         BackgroundTransparency = 1,
@@ -9785,9 +9841,9 @@ function Nexo.CreateWindow(config: {
         Text = "Collapse",
         TextColor3 = theme.NavText,
         TextSize = 12,
-        TextTransparency = 0.45,
+        TextTransparency = 0.5,
         TextXAlignment = Enum.TextXAlignment.Left,
-        TextTruncate = Enum.TextTruncate.AtEnd,
+        Fit = true,
         Parent = navToggle,
     })
     self_win:_track(navToggleText, "TextColor3", "NavText")
@@ -9809,15 +9865,26 @@ function Nexo.CreateWindow(config: {
 
     local function renderNavToggle(animate: boolean?)
         local info = animate == false and INSTANT or FAST
+        local t = self_win._theme
         local collapsed = self_win._navCollapsed == true
         local lit = toggleHover or togglePress
+        -- the icon leans the way the sidebar is about to move
+        local leftward = (self_win._navSide == "Left") ~= collapsed
+        local lean = lit and (leftward and -2 or 2) or 0
+
         Tween(navToggle, info, {
-            BackgroundTransparency = togglePress and 0.88 or (toggleHover and 0.92 or 0.96),
+            BackgroundTransparency = togglePress and 0.9 or (toggleHover and 0.94 or 1),
         })
-        Tween(navToggleStroke, info, { Transparency = lit and 0.86 or 0.94 })
-        Tween(navToggleIcon, info, { ImageTransparency = lit and 0 or 0.45 })
-        Tween(navToggleText, info, { TextTransparency = collapsed and 1 or (lit and 0 or 0.45) })
+        Tween(navToggleIcon, info, {
+            ImageColor3 = lit and t.Accent or t.IconColor,
+            ImageTransparency = lit and 0 or 0.5,
+            Position = UDim2.new(0, 15 + lean, 0.5, 0),
+        })
+        Tween(navToggleText, info, { TextTransparency = collapsed and 1 or (lit and 0 or 0.5) })
     end
+    self_win:_onThemeChanged(navToggle, function()
+        renderNavToggle(false)
+    end)
 
     self_win._syncNavToggle = function(side: string, animate: boolean?)
         local collapsed = self_win._navCollapsed == true
@@ -9864,7 +9931,6 @@ function Nexo.CreateWindow(config: {
         AnchorPoint = Vector2.new(0.5, 0),
         BackgroundTransparency = 1,
         Size = UDim2.new(0, 10, 1, -16),
-        Text = "",
         Visible = false,
         ZIndex = 6,
         Parent = body,
@@ -9873,7 +9939,6 @@ function Nexo.CreateWindow(config: {
         AnchorPoint = Vector2.new(0.5, 0.5),
         BackgroundColor3 = theme.Stroke,
         BackgroundTransparency = 0.93,
-        BorderSizePixel = 0,
         Position = UDim2.fromScale(0.5, 0.5),
         Size = UDim2.new(0, 1, 1, 0),
         Parent = navHandle,
@@ -9952,13 +10017,11 @@ function Nexo.CreateWindow(config: {
         end
     end)
 
-    -- global arama sonuc paneli
     local searchPanel = Create("Frame", {
         Name = "SearchResults",
         Active = true,
         AnchorPoint = Vector2.new(1, 0),
         BackgroundColor3 = theme.GradientBottom,
-        BorderSizePixel = 0,
         ClipsDescendants = true,
         Position = UDim2.new(1, -144, 0, TOPBAR_H - 4),
         Size = UDim2.fromOffset(300, 0),
@@ -9976,7 +10039,6 @@ function Nexo.CreateWindow(config: {
         Name = "List",
         Active = true,
         BackgroundTransparency = 1,
-        BorderSizePixel = 0,
         Size = UDim2.fromScale(1, 1),
         CanvasSize = UDim2.new(0, 0, 0, 0),
         AutomaticCanvasSize = Enum.AutomaticSize.Y,
@@ -9991,13 +10053,7 @@ function Nexo.CreateWindow(config: {
         SortOrder = Enum.SortOrder.LayoutOrder,
         Parent = searchList,
     })
-    Create("UIPadding", {
-        PaddingTop = UDim.new(0, 6),
-        PaddingBottom = UDim.new(0, 6),
-        PaddingLeft = UDim.new(0, 6),
-        PaddingRight = UDim.new(0, 6),
-        Parent = searchList,
-    })
+    Pad(searchList, 6, 6, 6, 6)
 
     self_win._searchPanel = searchPanel
     self_win._searchList = searchList
@@ -10080,7 +10136,6 @@ function Nexo.CreateWindow(config: {
         refreshSearch()
     end)
 
-
     searchInput.Focused:Connect(function()
         searchFocused = true
         refreshSearch()
@@ -10133,7 +10188,6 @@ function Nexo.CreateWindow(config: {
         AnchorPoint = Vector2.new(0, 0.5),
         BackgroundColor3 = theme.GradientBottom,
         BackgroundTransparency = 0.05,
-        BorderSizePixel = 0,
         Position = UDim2.new(0, 12, 0.5, 0),
         Size = UDim2.fromOffset(42, 42),
         Image = "",
@@ -10362,7 +10416,6 @@ function Nexo.CreateWindow(config: {
                 BackgroundTransparency = 1,
                 Position = position,
                 Size = size,
-                Text = "",
                 ZIndex = isCorner and 2 or 1,
                 Parent = resizer,
             })
@@ -10374,7 +10427,6 @@ function Nexo.CreateWindow(config: {
                     Name = name .. "Art",
                     AnchorPoint = anchor,
                     BackgroundTransparency = 1,
-                    BorderSizePixel = 0,
                     Position = UDim2.new(anchor.X, -dx * INSET, anchor.Y, -dy * INSET),
                     Size = UDim2.fromOffset(34, 34),
                     ZIndex = 3,
@@ -10407,7 +10459,6 @@ function Nexo.CreateWindow(config: {
                     AnchorPoint = anchor,
                     BackgroundColor3 = self_win._theme.Accent,
                     BackgroundTransparency = 1,
-                    BorderSizePixel = 0,
                     Position = UDim2.new(anchor.X, -dx, anchor.Y, -dy),
                     Size = vertical and UDim2.new(0, 2, 0.5, 0) or UDim2.new(0.5, 0, 0, 2),
                     ZIndex = 3,
@@ -10534,7 +10585,6 @@ function Nexo.CreateWindow(config: {
             end
         end)
     end
-
 
     navScroller.InputBegan:Connect(function(input)
         self_win:_beginDockDrag(input)
@@ -10689,16 +10739,16 @@ function Nexo.CreateWindow(config: {
     })
 
     self_win._presetDropdown = themeCat:AddDropdown({
-    Title = "Theme Preset",
-    Description = "Switch base theme",
-    Values = { "Default", "Dark", "Light", "Midnight", "Amoled", "Ocean", "Rose", "Nord", "Mocha", "Tokyo", "Gruvbox", "Custom" },
-    Default = "Default",
-    Searchable = false,
-    Callback = function(preset)
-        if preset and preset ~= "Custom" then
-            self_win:SetThemePreset(preset)
-        end
-    end,
+        Title = "Theme Preset",
+        Description = "Switch base theme",
+        Values = { "Default", "Dark", "Light", "Midnight", "Amoled", "Ocean", "Rose", "Nord", "Mocha", "Tokyo", "Gruvbox", "Custom" },
+        Default = bootPreset,
+        Searchable = false,
+        Callback = function(preset)
+            if preset and preset ~= "Custom" then
+                self_win:SetThemePreset(preset)
+            end
+        end,
     })
 
     self_win._navSideDropdown = themeCat:AddDropdown({
@@ -10734,7 +10784,9 @@ function Nexo.CreateWindow(config: {
             main.BackgroundTransparency = 1 - v / 100
         end,
     })
-    
+
+    self_win._opacitySlider:Set(bootOpacity, true)
+
     self_win._effectDropdown = themeCat:AddDropdown({
         Title = "Background Effect",
         Description = "Animated backdrop behind the content",
@@ -10778,7 +10830,7 @@ function Nexo.CreateWindow(config: {
             self_win:SetKeybindListVisible(v)
         end,
     })
-    
+
     behaviorCat:AddToggle({
         Title = "Keep Inside Window",
         Description = "Stops the UI from being dragged off screen",
@@ -10827,7 +10879,7 @@ function Nexo.CreateWindow(config: {
         end,
     })
 
-        local configCat = settingsTab:AddCategory({ Title = "Configs", Icon = "save", Side = "Right" })
+    local configCat = settingsTab:AddCategory({ Title = "Configs", Icon = "save", Side = "Right" })
     local configMeta = self_win:_readMeta()
     self_win._configTheme = configMeta.configTheme ~= false
 
@@ -11075,42 +11127,22 @@ function Nexo.CreateWindow(config: {
 
     local customThemeCat = settingsTab:AddCategory({ Title = "Custom Theme", Icon = "brush", Side = "Left" })
     self_win._themePickers = {}
-
-    self_win._themePickers.WindowBackground = customThemeCat:AddColorPicker({
-        Title = "Window Background",
-        Default = self_win._theme.WindowBackground,
-        Callback = function(c)
-            self_win:SetThemeColor("WindowBackground", c)
-        end,
-    })
-    self_win._themePickers.CategoryBackground = customThemeCat:AddColorPicker({
-        Title = "Category Background",
-        Default = self_win._theme.CategoryBackground,
-        Callback = function(c)
-            self_win:SetThemeColor("CategoryBackground", c)
-        end,
-    })
-    self_win._themePickers.GradientBottom = customThemeCat:AddColorPicker({
-        Title = "Popup Background",
-        Default = self_win._theme.GradientBottom,
-        Callback = function(c)
-            self_win:SetThemeColor("GradientBottom", c)
-        end,
-    })
-    self_win._themePickers.PrimaryText = customThemeCat:AddColorPicker({
-        Title = "Primary Text",
-        Default = self_win._theme.PrimaryText,
-        Callback = function(c)
-            self_win:SetThemeColor("PrimaryText", c)
-        end,
-    })
-    self_win._themePickers.SecondaryText = customThemeCat:AddColorPicker({
-        Title = "Secondary Text",
-        Default = self_win._theme.SecondaryText,
-        Callback = function(c)
-            self_win:SetThemeColor("SecondaryText", c)
-        end,
-    })
+    for _, item in ipairs({
+        { "WindowBackground", "Window Background" },
+        { "CategoryBackground", "Category Background" },
+        { "GradientBottom", "Popup Background" },
+        { "PrimaryText", "Primary Text" },
+        { "SecondaryText", "Secondary Text" },
+    }) do
+        local key = item[1]
+        self_win._themePickers[key] = customThemeCat:AddColorPicker({
+            Title = item[2],
+            Default = self_win._theme[key],
+            Callback = function(color)
+                self_win:SetThemeColor(key, color)
+            end,
+        })
+    end
     self_win._holderSlider = customThemeCat:AddSlider({
         Title = "Holder Opacity",
         Description = "Component background visibility",
